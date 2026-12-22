@@ -25,7 +25,7 @@ const fake = http.createServer((req, res) => {
       const parts = next.calls ? next.calls.map((c) => ({ functionCall: c })) : [{ text: next.text }];
       return json({ candidates: [{ content: { role: "model", parts } }] });
     }
-    if (req.url.includes("/WABA/message_templates")) {
+    if (req.url.includes("/222/message_templates")) {
       if (req.method === "POST") { const b = JSON.parse(body); tplStore.push({ name: b.name, language: b.language, status: "APPROVED", category: b.category, text: b.components[0].text }); return json({ id: "t" + tplStore.length, status: "PENDING" }); }
       return json({ data: tplStore });
     }
@@ -50,19 +50,32 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
 (async () => {
   await new Promise((r) => fake.listen(0, r));
   const base = `http://127.0.0.1:${fake.address().port}`;
+  // A fresh Postgres database for this run (TEST_DATABASE_URL points at a server we may create databases on)
+  const { Client } = require("pg");
+  const adminUrl = process.env.TEST_DATABASE_URL || "postgres://postgres@127.0.0.1:55432/postgres";
+  const dbName = "syeta_test_" + process.pid;
+  const c0 = new Client({ connectionString: adminUrl }); await c0.connect(); await c0.query(`CREATE DATABASE ${dbName}`); await c0.end();
   Object.assign(process.env, {
-    GRAPH_BASE: base, GEMINI_BASE: base, WA_TOKEN: "t", WA_PHONE_ID: "PHONE", GEMINI_API_KEY: "k",
-    VERIFY_TOKEN: "v", BATCH_WAIT_MS: "300", OWNER_NUMBERS: OWNER, ADMIN_PASSWORD: "pw", WA_BUSINESS_ACCOUNT_ID: "WABA", HANDOFF_TIMEOUT_MIN: "0.03",
-    PUBLIC_URL: "https://bot.example.com", DATA_FILE: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wa-")), "db.json"),
+    GRAPH_BASE: base, GEMINI_BASE: base, BATCH_WAIT_MS: "300", HANDOFF_TIMEOUT_MIN: "0.03",
+    PUBLIC_URL: "https://bot.example.com", DATABASE_URL: adminUrl.replace(/\/[^/]*$/, "/" + dbName),
+    MASTER_KEY: "11".repeat(32),
   });
-  delete process.env.DATABASE_URL;
   const app = require("../index.js");
   const store = require("../lib/store");
+  const tenant = require("../lib/tenant");
+  const platform = require("../lib/platform");
+  // Shop A: the demo bag shop, connected to the fake WhatsApp + Gemini
+  const tA = await platform.createShop({ name: "Lanka Bag House", seed: "demo", ownerNumbers: [OWNER] });
+  await platform.updateConnection(tA.id, { phone_number_id: "111", waba_id: "222", wa_token: "t", gemini_key: "k" });
+  await platform.loadTenant(tA.id, { fresh: true });
+  const ownerUser = await platform.createUser({ email: "owner@lankabag.lk", name: "Owner", password: "ownerpass1" });
+  await platform.addMember(ownerUser.id, tA.id, "owner");
+  await tenant.run(tA, async () => {
   const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
   const url = `http://127.0.0.1:${server.address().port}`;
   let n = 0;
   const hook = (from, msg) =>
-    fetch(url + "/webhook", {
+    fetch(url + "/wa/" + tA.id, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ entry: [{ changes: [{ value: { contacts: [{ wa_id: from, profile: { name: "Kasun" } }], messages: [{ from, id: "m" + ++n, ...msg }] } }] }] }),
     });
@@ -71,7 +84,7 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   const reset = () => { sent.length = 0; geminiCalls.length = 0; };
   // admin login -> session cookie
   const login = async () => {
-    const r = await fetch(url + "/admin/login", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "username=admin&password=pw" });
+    const r = await fetch(url + "/admin/login", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "email=owner@lankabag.lk&password=ownerpass1" });
     return r.headers.get("set-cookie").split(";")[0];
   };
   let cookie;
@@ -88,7 +101,7 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   await sleep(700);
   let card = to(CUSTOMER)[0];
   assert.equal(card.type, "interactive");
-  assert.equal(card.interactive.header.image.link, "https://bot.example.com/products/LB-001.png");
+  assert.equal(card.interactive.header.image.link, "https://bot.example.com/s/lanka-bag-house/products/LB-001.png");
   assert.match(card.interactive.body.text, /Rs\. 6,950/);
   assert.equal(card.interactive.action.buttons[0].reply.id, "order:LB-001");
   assert.match(geminiCalls[0].contents.at(-1).parts.at(-1).text, /Facebook ad for LB-001/);
@@ -369,7 +382,7 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
 
   // /cron endpoint
   const cron = await (await fetch(url + "/cron")).json();
-  assert.ok("followups" in cron);
+  assert.ok("followups" in cron["lanka-bag-house"]);
   ok("/cron endpoint runs the check");
 
   // 13. Templates: created automatically, used when the 24h window is closed
@@ -422,7 +435,7 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   const unauth = await fetch(url + "/admin/orders", { redirect: "manual" });
   assert.equal(unauth.status, 302);
   assert.match(unauth.headers.get("location"), /\/admin\/login/);
-  const bad = await fetch(url + "/admin/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "username=admin&password=nope" });
+  const bad = await fetch(url + "/admin/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "email=owner@lankabag.lk&password=nope" });
   assert.equal(bad.status, 401);
   assert.equal((await fetch(url + "/admin/orders/new", { method: "POST", redirect: "manual" })).status, 401);
   cookie = await login();
@@ -464,18 +477,18 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   ok("search + filters (date, payment, source) and Excel exports for orders, customers, stock");
 
   // staff logins and roles
-  let tm = await form("/team/new", { name: "Nimal", username: "nimal", password: "staffpass1", role: "staff" });
+  let tm = await form("/team/new", { name: "Nimal", email: "nimal@lankabag.lk", password: "staffpass1", role: "staff" });
   assert.match(tm.headers.get("location"), /ok=/);
-  tm = await form("/team/new", { name: "Manel", username: "manel", password: "manager99", role: "manager" });
+  tm = await form("/team/new", { name: "Manel", email: "manel@lankabag.lk", password: "manager99", role: "manager" });
   assert.match(tm.headers.get("location"), /ok=/);
   const teamHtml = await (await admin("/settings?tab=team")).text(); assert.match(teamHtml, /Nimal/); assert.match(teamHtml, /Manel/);
   const loginAs = async (u, pw) => {
-    const lr = await fetch(url + "/admin/login", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: `username=${u}&password=${pw}` });
+    const lr = await fetch(url + "/admin/login", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: `email=${u}@lankabag.lk&password=${pw}` });
     return (lr.headers.get("set-cookie") || "").split(";")[0];
   };
   assert.equal(await loginAs("nimal", "wrongpass"), "");
   const staffCookie = await loginAs("nimal", "staffpass1");
-  assert.match(staffCookie, /^adm=/);
+  assert.match(staffCookie, /^ss=/);
   const as = (ck, p, opts = {}) => fetch(url + "/admin" + p, { redirect: "manual", ...opts, headers: { cookie: ck, ...(opts.headers || {}) } });
   for (const p of ["/home", "/orders", "/orders/ORD-1001", "/customers", "/products", "/account"]) assert.equal((await as(staffCookie, p)).status, 200, "staff " + p);
   for (const p of ["/settings", "/settings?tab=team", "/products/LB-001", "/products/new", "/orders.csv", "/customers.csv"]) assert.equal((await as(staffCookie, p)).status, 403, "staff blocked " + p);
@@ -493,7 +506,8 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   assert.equal((await as(mgr, "/settings?tab=whatsapp")).status, 403);
   assert.equal((await as(mgr, "/orders.csv")).status, 200);
   // disabling logs them out straight away
-  tm = await form("/team/nimal", { name: "Nimal", role: "staff" });
+  const nimal = await platform.getUserByEmail("nimal@lankabag.lk");
+  tm = await form("/team/" + nimal.id, { name: "Nimal", role: "staff" });
   assert.equal((await as(staffCookie, "/home")).status, 302);
   assert.equal(await loginAs("nimal", "staffpass1"), "");
   ok("staff logins: roles limit screens, actions are recorded, disabling blocks at once");
@@ -528,7 +542,7 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   const kid = shopMod.findProduct("B-001");
   assert.ok(kid, "auto id from category");
   assert.equal(kid.colors.Blue, 7);
-  assert.equal((await fetch(url + "/products/" + kid.image)).status, 200);
+  assert.equal((await fetch(url + "/s/lanka-bag-house/products/" + kid.image)).status, 200);
   // hide another product
   const tb = shopMod.findProduct("TB-001");
   const tbForm = { name: tb.name, price: String(tb.price), category: tb.category, description: tb.description, look: tb.look };
@@ -559,11 +573,82 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   ok("settings saved; shop details, delivery, payments and owner's rules go into the chatbot");
 
   // 15. Product image served
-  const img = await fetch(url + "/products/LB-001.png");
+  const img = await fetch(url + "/s/lanka-bag-house/products/LB-001.png");
   assert.equal(img.status, 200);
-  ok("product photos served at /products/");
+  ok("product photos served at /s/<shop>/products/");
 
-  console.log(`\nAll ${pass} checks passed`);
-  server.close(); fake.close();
+
+  // 16. A second shop signs up by itself and never sees shop A's data
+  {
+    const su = await fetch(url + "/admin/signup", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ name: "Sachini", shop_name: "Kandy Shoe Store", whatsapp: "0771112223", email: "sachini@shoes.lk", password: "shoes12345" }).toString() });
+    assert.equal(su.status, 302, await su.clone().text());
+    assert.match(su.headers.get("location"), /\/admin\/home/);
+    const ckB = su.headers.get("set-cookie").split(";")[0];
+    const asB = (p, opts = {}) => fetch(url + "/admin" + p, { redirect: "manual", ...opts, headers: { cookie: ckB, ...(opts.headers || {}) } });
+    const homeB = await (await asB("/home")).text();
+    assert.match(homeB, /Kandy Shoe Store/);
+    assert.doesNotMatch(await (await asB("/orders")).text(), /ORD-1001|Kasun/);
+    assert.doesNotMatch(await (await asB("/orders/ORD-1001")).text(), /Kasun/);
+    assert.doesNotMatch(await (await asB("/products")).text(), /LB-001/);
+    const dup = await fetch(url + "/admin/signup", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ name: "X", shop_name: "Other", email: "SACHINI@shoes.lk", password: "shoes12345" }).toString() });
+    assert.equal(dup.status, 400);
+    ok("sign-up creates a new shop; it sees none of shop A's orders or products; same email can't sign up twice");
+
+    const sB = await platform.getUserByEmail("sachini@shoes.lk");
+    const shopB = (await platform.shopsOfUser(sB.id))[0];
+    const form2 = (p, o) => asB(p, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(o).toString() });
+    let r = await form2("/settings/connection", { phone_number_id: "999", waba_id: "", wa_token: "tokenB-secret", gemini_key: "geminiB-secret", app_secret: "", owner_numbers: "94771112223" });
+    assert.equal(r.status, 302);
+    const rowB = await platform.getShopRow(shopB.id);
+    assert.ok(!JSON.stringify(rowB.secrets).includes("tokenB-secret"), "token encrypted at rest");
+    const tB = await platform.loadTenant(shopB.id, { fresh: true });
+    assert.equal(tB.keys.waToken, "tokenB-secret");
+    assert.doesNotMatch(await (await asB("/settings?tab=whatsapp")).text(), /tokenB-secret/);
+    r = await form2("/settings/connection", { phone_number_id: "111" });
+    assert.match(new URL(r.headers.get("location"), url).searchParams.get("err") || "", /another shop/);
+    ok("shop B's keys are encrypted at rest, never shown in full, and it can't claim shop A's number");
+
+    reset();
+    script = [{ text: "Hi from the shoe store" }];
+    await fetch(url + "/wa/" + shopB.id, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ entry: [{ changes: [{ value: { contacts: [{ wa_id: "94775550000", profile: { name: "Ruwan" } }], messages: [{ from: "94775550000", id: "mB1", type: "text", text: { body: "hello" } }] } }] }] }) });
+    await sleep(1200);
+    assert.ok(await tenant.run(tB, () => store.get("session:94775550000")), "chat saved in shop B");
+    assert.equal(await tenant.run(tA, () => store.get("session:94775550000")), null, "shop A has no such chat");
+    script = [{ text: "Routed by number" }];
+    await fetch(url + "/webhook", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: "999" }, contacts: [], messages: [{ from: "94775550001", id: "mB2", type: "text", text: { body: "hi" } }] } }] }] }) });
+    await sleep(1200);
+    assert.ok(await tenant.run(tB, () => store.get("session:94775550001")));
+    ok("messages to shop B (own webhook, or shared webhook by number) land in shop B only");
+
+    r = await admin("/switch", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "shop=" + shopB.id });
+    assert.doesNotMatch(r.headers.get("location") || "", /home$/);
+    assert.doesNotMatch(await (await admin("/orders")).text(), /Ruwan/);
+    const forged = cookie.replace(tA.id, shopB.id);
+    assert.equal((await fetch(url + "/admin/home", { redirect: "manual", headers: { cookie: forged } })).status, 302);
+    await platform.updateConnection(shopB.id, { app_secret: "appsecretB" });
+    await platform.loadTenant(shopB.id, { fresh: true });
+    r = await fetch(url + "/wa/" + shopB.id, { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": "sha256=bad" }, body: "{}" });
+    assert.equal(r.status, 401);
+    const bodyB = JSON.stringify({ entry: [] });
+    r = await fetch(url + "/wa/" + shopB.id, { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": "sha256=" + require("crypto").createHmac("sha256", "appsecretB").update(bodyB).digest("hex") }, body: bodyB });
+    assert.equal(r.status, 200);
+    const vt = (await platform.getShopRow(shopB.id)).settings.verify_token;
+    assert.equal(await (await fetch(url + `/wa/${shopB.id}?hub.mode=subscribe&hub.verify_token=${vt}&hub.challenge=42`)).text(), "42");
+    assert.equal((await fetch(url + `/wa/${tA.id}?hub.mode=subscribe&hub.verify_token=${vt}&hub.challenge=42`)).status, 403);
+    ok("no switching into another shop, forged cookies refused, per-shop signature and verify token");
+  }
+
+    assert.throws(() => require("child_process").execFileSync(process.execPath, ["-e", "require('./lib/tenant').current()"], { cwd: path.join(__dirname, ".."), stdio: "pipe" }), /No shop in context/);
+    ok("shop data can only be read inside a shop's context");
+
+    console.log(`\nAll ${pass} checks passed`);
+    server.close(); fake.close();
+  });
+  await require("../lib/db").pool.end();
+  const c1 = new Client({ connectionString: adminUrl }); await c1.connect(); await c1.query(`DROP DATABASE IF EXISTS ${dbName}`); await c1.end();
   setTimeout(() => process.exit(0), 300);
 })().catch((e) => { console.error("FAILED:", e); process.exit(1); });
