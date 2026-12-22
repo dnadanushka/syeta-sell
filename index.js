@@ -14,6 +14,7 @@ const templates = require("./lib/templates");
 const store = require("./lib/store");
 const tenant = require("./lib/tenant");
 const platform = require("./lib/platform");
+const plans = require("./lib/plans");
 const { money } = require("./lib/invoice");
 
 const { BATCH_WAIT_MS = "2500", PORT = 3000, CRON_SECRET = "" } = process.env;
@@ -87,6 +88,7 @@ app.post("/webhook", async (req, res) => {
 function dispatch(body) {
   const t = tenant.current();
   if (t.status === "paused") return log("shop paused, message ignored");
+  if (plans.trialOver(t)) return log("trial ended, message ignored");
   for (const entry of body?.entry || []) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
@@ -246,7 +248,7 @@ async function handleBatch(from, batch, profileName) {
   let adNote = "";
   if (ref) {
     s.referral = { source_id: ref.source_id, headline: ref.headline, body: ref.body, source_url: ref.source_url };
-    const p = shop.productFromReferral(ref);
+    const p = plans.has("ad_card") ? shop.productFromReferral(ref) : null;
     if (p) {
       s.focus = p.id;
       await shop.sendProductCard(from, p);
@@ -298,6 +300,7 @@ async function handleBatch(from, batch, profileName) {
   if (adNote) texts.unshift(adNote);
   if (resumeNote) texts.unshift(resumeNote);
   const photoMsg = [...batch].reverse().find((m) => m.mediaId);
+  if (photoMsg && !plans.has("photo_search")) texts.push("[System: this shop's plan has no photo search. If it looks like a payment slip, record it; otherwise ask the customer to tell you in words what they are looking for.]");
   let photo = null;
   if (photoMsg) {
     try {
@@ -312,6 +315,23 @@ async function handleBatch(from, batch, profileName) {
   const userParts = [];
   if (photo) userParts.push({ inline_data: { mime_type: photo.mime, data: photo.buffer.toString("base64") } });
   userParts.push({ text: texts.join("\n") || "(no text)" });
+
+  // Monthly AI reply limit of the shop's plan
+  if (!(await plans.useAI())) {
+    log("AI limit reached", from);
+    const today = new Date().toISOString().slice(0, 10);
+    if (s.limit_notice !== today) {
+      s.limit_notice = today;
+      await wa.sendText(from, `Thank you for your message 🙏 Our team will reply to you shortly.${shop.shop.phone ? ` You can also call us on ${shop.shop.phone}.` : ""}`);
+      const flag = "usage:ai_alert:" + plans.month();
+      if (!(await store.get(flag))) {
+        await store.set(flag, true);
+        await shop.notifyOwners(`⚠️ Your Syeta Sell plan's ${plans.limit("ai_replies")} AI replies for this month are used up, so the bot is only sending a short "we'll reply soon" message. Reply to customers from the dashboard, or upgrade your plan.`);
+      }
+    }
+    shop.remember(s, "user", texts.join("\n"));
+    return shop.saveSession(s);
+  }
 
   // AI loop with tools
   const system = await shop.systemPrompt(s);

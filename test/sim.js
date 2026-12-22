@@ -698,9 +698,9 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   // 16. A second shop signs up by itself and never sees shop A's data
   {
     const su = await fetch(url + "/admin/signup", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ name: "Sachini", shop_name: "Kandy Shoe Store", whatsapp: "0771112223", email: "sachini@shoes.lk", password: "shoes12345" }).toString() });
+      body: new URLSearchParams({ name: "Sachini", shop_name: "Kandy Shoe Store", shop_type: "shoes", whatsapp: "0771112223", email: "sachini@shoes.lk", password: "shoes12345" }).toString() });
     assert.equal(su.status, 302, await su.clone().text());
-    assert.match(su.headers.get("location"), /\/admin\/home/);
+    assert.match(su.headers.get("location"), /\/admin\/setup/);
     const ckB = su.headers.get("set-cookie").split(";")[0];
     const asB = (p, opts = {}) => fetch(url + "/admin" + p, { redirect: "manual", ...opts, headers: { cookie: ckB, ...(opts.headers || {}) } });
     const homeB = await (await asB("/home")).text();
@@ -757,6 +757,67 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
     assert.equal(await (await fetch(url + `/wa/${shopB.id}?hub.mode=subscribe&hub.verify_token=${vt}&hub.challenge=42`)).text(), "42");
     assert.equal((await fetch(url + `/wa/${tA.id}?hub.mode=subscribe&hub.verify_token=${vt}&hub.challenge=42`)).status, 403);
     ok("no switching into another shop, forged cookies refused, per-shop signature and verify token");
+    // 17. Phase 4: shop type, setup guide, plans and limits, super admin
+    assert.ok(shopB, "shop B");
+    const tB2 = await platform.loadTenant(shopB.id, { fresh: true });
+    assert.ok(tB2.catalog.categories.some((c) => c.name === "Sports"), "shoe shop starts with shoe categories");
+    assert.ok(tB2.catalog.categories.some((c) => c.parent === "men-shoes"), "with sub-categories");
+    assert.equal(tB2.shop.bot.business_type, "shoe shop");
+    assert.match(await (await asB("/products/new")).text(), /value="38, 39, 40, 41, 42, 43"/);
+    const setupHtml = await (await asB("/setup")).text();
+    assert.match(setupHtml, /Set up your shop[\s\S]*Add your Gemini AI key[\s\S]*aistudio\.google\.com\/apikey/);
+    assert.match(setupHtml, new RegExp(`/wa/${shopB.id}`));
+    assert.match(await (await asB("/home")).text(), /Finish setting up/);
+    r = await form2("/setup/gemini", { gemini_key: "not a key" });
+    assert.match(new URL(r.headers.get("location") || "/", url).searchParams.get("err") || "", /doesn.t look like/, r.status + " " + r.headers.get("location"));
+    ok("sign-up with a shop type gives starter categories and options; setup guide with Gemini key steps");
+
+    // super admin
+    assert.equal((await asB("/super")).status, 403, "shop owners can't open the super admin");
+    const su2 = await platform.createUser({ email: "admin@syetalabs.org", name: "Syeta", password: "superpass1" });
+    await require("../lib/db").query("UPDATE users SET is_super=true WHERE id=$1", [su2.id]);
+    const sl = await fetch(url + "/admin/login", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "email=admin@syetalabs.org&password=superpass1" });
+    const ckS = sl.headers.get("set-cookie").split(";")[0];
+    const asS = (p, opts = {}) => fetch(url + "/admin" + p, { redirect: "manual", ...opts, headers: { cookie: ckS, ...(opts.headers || {}) } });
+    const formS = (p, o) => asS(p, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(o).toString() });
+    const allHtml = await (await asS("/super")).text();
+    assert.match(allHtml, /lanka-bag-house/); assert.match(allHtml, /Kandy Shoe Store/);
+    assert.match(await (await asS("/super/shops/" + shopB.id)).text(), /sachini@shoes\.lk/);
+    const usedB = await tenant.run(tB2, () => require("../lib/plans").aiUsed());
+    r = await formS("/super/shops/" + shopB.id, { plan: "starter", status: "active", trial_ends_at: "", "l:ai_replies": String(usedB + 1), "l:products": "0", note: "pilot" });
+    assert.equal(r.status, 302);
+    let rowB2 = await platform.getShopRow(shopB.id);
+    assert.equal(rowB2.plan, "starter"); assert.equal(rowB2.status, "active"); assert.equal(rowB2.settings.limits.ai_replies, usedB + 1);
+    ok("super admin sees every shop, opens one, and sets plan, status and limits");
+
+    // Starter: no Excel export, product limit, AI reply limit
+    r = await asB("/orders.csv");
+    assert.equal(r.status, 302);
+    assert.match(new URL(r.headers.get("location"), url).searchParams.get("err"), /Growth and Pro/);
+    r = await form2("/products/new", { name: "X", price: "1", category: "sports-shoes", active: "1" });
+    assert.match(new URL(r.headers.get("location") || "/", url).searchParams.get("err") || "", /plan allows 0 products/);
+    assert.match(await (await asB("/settings?tab=plan")).text(), /Your plan: Starter[\s\S]*AI replies this month/);
+    const msgB = (from, id) => fetch(url + "/wa/" + shopB.id, { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": "sha256=" + require("crypto").createHmac("sha256", "appsecretB").update(JSON.stringify({ entry: [{ changes: [{ value: { contacts: [], messages: [{ from, id, type: "text", text: { body: "hi" } }] } }] }] })).digest("hex") },
+      body: JSON.stringify({ entry: [{ changes: [{ value: { contacts: [], messages: [{ from, id, type: "text", text: { body: "hi" } }] } }] }] }) });
+    reset(); script = [{ text: "Hello from the AI" }];
+    await msgB("94775550009", "mL1"); await sleep(900);
+    assert.equal(to("94775550009").at(-1).text.body, "Hello from the AI");
+    reset(); script = [{ text: "should not be used" }];
+    await msgB("94775550009", "mL2"); await sleep(900);
+    assert.match(to("94775550009").at(-1).text.body, /team will reply/);
+    assert.equal(await tenant.run(tB2, () => store.get("usage:ai_alert:" + require("../lib/plans").month())), true, "owner alerted once");
+    assert.equal(geminiCalls.length, 0, "no AI call after the limit");
+    ok("Starter plan: no Excel export, product limit, monthly AI reply limit with a polite reply and an owner alert");
+
+    // trial ended -> bot quiet, owner sees why
+    await formS("/super/shops/" + shopB.id, { plan: "growth", status: "trial", trial_ends_at: "2020-01-01" });
+    reset(); script = [{ text: "nope" }];
+    await msgB("94775550010", "mT1"); await sleep(900);
+    assert.equal(to("94775550010").length, 0);
+    assert.match(await (await asB("/home")).text(), /free trial has ended/);
+    await formS("/super/shops/" + shopB.id, { plan: "growth", status: "active", trial_ends_at: "" });
+    ok("ended trial: the bot stops replying and the shop is told; super admin can turn it back on");
+
   }
 
     assert.throws(() => require("child_process").execFileSync(process.execPath, ["-e", "require('./lib/tenant').current()"], { cwd: path.join(__dirname, ".."), stdio: "pipe" }), /No shop in context/);
