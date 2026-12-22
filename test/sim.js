@@ -1,0 +1,569 @@
+// End-to-end simulation with a fake WhatsApp API and a fake Gemini.
+// Run: npm test
+const http = require("http");
+const assert = require("assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const sent = [];          // everything the bot sent to WhatsApp
+const geminiCalls = [];   // every request the bot sent to Gemini
+let script = [];
+let typingCount = 0;
+const tplStore = [];          // templates "created" in the fake WhatsApp account
+const expired = new Set();    // numbers whose 24h window is closed (fake 131047 errors)          // queued fake Gemini answers
+
+const fake = http.createServer((req, res) => {
+  let body = [];
+  req.on("data", (c) => body.push(c));
+  req.on("end", () => {
+    body = Buffer.concat(body);
+    const json = (o) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(o)); };
+    if (req.url.includes(":generateContent")) {
+      geminiCalls.push(JSON.parse(body));
+      const next = script.shift() || { text: "ok" };
+      const parts = next.calls ? next.calls.map((c) => ({ functionCall: c })) : [{ text: next.text }];
+      return json({ candidates: [{ content: { role: "model", parts } }] });
+    }
+    if (req.url.includes("/WABA/message_templates")) {
+      if (req.method === "POST") { const b = JSON.parse(body); tplStore.push({ name: b.name, language: b.language, status: "APPROVED", category: b.category, text: b.components[0].text }); return json({ id: "t" + tplStore.length, status: "PENDING" }); }
+      return json({ data: tplStore });
+    }
+    if (req.url.endsWith("/media")) { sent.push({ upload: body.length }); return json({ id: "MEDIA_UP" }); }
+    if (req.url.endsWith("/messages")) {
+      const b = JSON.parse(body);
+      if (b.type !== "template" && expired.has(b.to)) { res.statusCode = 400; return json({ error: { code: 131047, message: "Re-engagement message" } }); }
+      if (!b.status) sent.push(b); else typingCount++;
+      return json({ messages: [{ id: "wamid.out" }] });
+    }
+    if (req.url.endsWith("/PHOTO1")) return json({ url: `http://127.0.0.1:${fake.address().port}/file/PHOTO1`, mime_type: "image/jpeg" });
+    if (req.url.endsWith("/VOICE1")) return json({ url: `http://127.0.0.1:${fake.address().port}/file/VOICE1`, mime_type: "audio/ogg; codecs=opus" });
+    if (req.url.endsWith("/file/VOICE1")) { res.setHeader("content-type", "audio/ogg"); return res.end(Buffer.from("OggS-fake-voice")); }
+    if (req.url.endsWith("/file/PHOTO1")) { res.setHeader("content-type", "image/jpeg"); return res.end(Buffer.from([0xff, 0xd8, 0xff, 0xd9])); }
+    res.statusCode = 404; res.end("{}");
+  });
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const CUSTOMER = "94770000001", OWNER = "94719507754";
+
+(async () => {
+  await new Promise((r) => fake.listen(0, r));
+  const base = `http://127.0.0.1:${fake.address().port}`;
+  Object.assign(process.env, {
+    GRAPH_BASE: base, GEMINI_BASE: base, WA_TOKEN: "t", WA_PHONE_ID: "PHONE", GEMINI_API_KEY: "k",
+    VERIFY_TOKEN: "v", BATCH_WAIT_MS: "300", OWNER_NUMBERS: OWNER, ADMIN_PASSWORD: "pw", WA_BUSINESS_ACCOUNT_ID: "WABA", HANDOFF_TIMEOUT_MIN: "0.03",
+    PUBLIC_URL: "https://bot.example.com", DATA_FILE: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wa-")), "db.json"),
+  });
+  delete process.env.DATABASE_URL;
+  const app = require("../index.js");
+  const store = require("../lib/store");
+  const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  let n = 0;
+  const hook = (from, msg) =>
+    fetch(url + "/webhook", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ entry: [{ changes: [{ value: { contacts: [{ wa_id: from, profile: { name: "Kasun" } }], messages: [{ from, id: "m" + ++n, ...msg }] } }] }] }),
+    });
+  const text = (from, body, extra = {}) => hook(from, { type: "text", text: { body }, ...extra });
+  const to = (who) => sent.filter((m) => m.to === who);
+  const reset = () => { sent.length = 0; geminiCalls.length = 0; };
+  // admin login -> session cookie
+  const login = async () => {
+    const r = await fetch(url + "/admin/login", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "username=admin&password=pw" });
+    return r.headers.get("set-cookie").split(";")[0];
+  };
+  let cookie;
+  const admin = async (p, opts = {}) => fetch(url + "/admin" + p, { redirect: "manual", ...opts, headers: { cookie, ...(opts.headers || {}) } });
+  const form = (p, data) => admin(p, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(data).toString() });
+  let pass = 0;
+  const ok = (name) => { pass++; console.log("✓", name); };
+
+  await text(OWNER, "help"); // owner chatted recently, so alerts can be normal messages
+  await sleep(200);
+  // 1. Customer arrives from a Facebook ad for the Urban Laptop Backpack
+  script = [{ text: "Hi Kasun! 👋 This one is very popular. Which colour do you like?" }];
+  await text(CUSTOMER, "Hi! Can I get more info on this?", { referral: { source_type: "ad", source_id: "1203", headline: "Urban Laptop Backpack – USB port, water-resistant", body: "" } });
+  await sleep(700);
+  let card = to(CUSTOMER)[0];
+  assert.equal(card.type, "interactive");
+  assert.equal(card.interactive.header.image.link, "https://bot.example.com/products/LB-001.png");
+  assert.match(card.interactive.body.text, /Rs\. 6,950/);
+  assert.equal(card.interactive.action.buttons[0].reply.id, "order:LB-001");
+  assert.match(geminiCalls[0].contents.at(-1).parts.at(-1).text, /Facebook ad for LB-001/);
+  assert.equal(to(CUSTOMER)[1].text.body, "Hi Kasun! 👋 This one is very popular. Which colour do you like?");
+  ok("ad click -> product card with photo, price, Order button, then AI reply");
+
+  // 2. Burst of 3 messages -> one Gemini call, one reply
+  reset();
+  script = [{ text: "Black has 12 in stock, Grey 6 😊" }];
+  await text(CUSTOMER, "colors?"); await text(CUSTOMER, "black thiyenawada"); await text(CUSTOMER, "grey?");
+  await sleep(800);
+  assert.equal(geminiCalls.length, 1);
+  assert.equal(to(CUSTOMER).length, 1);
+  assert.match(geminiCalls[0].contents.at(-1).parts.at(-1).text, /colors\?\nblack thiyenawada\ngrey\?/);
+  assert.match(geminiCalls[0].systemInstruction.parts[0].text, /LB-001 \| Urban Laptop Backpack .*Navy \(out of stock\)/);
+  ok("3 quick messages -> 1 combined reply; system prompt has live stock");
+
+  // 3. Button taps are instant (no AI)
+  reset();
+  await hook(CUSTOMER, { type: "interactive", interactive: { type: "button_reply", button_reply: { id: "cat:side-bags", title: "Similar bags" } } });
+  await sleep(500);
+  assert.equal(geminiCalls.length, 0);
+  assert.equal(to(CUSTOMER)[0].interactive.type, "list");
+  assert.equal(to(CUSTOMER)[0].interactive.action.sections[0].rows.length, 3);
+  ok("category tap -> list of side bags without calling AI");
+
+  // 4. Full order with tool calls
+  reset();
+  script = [
+    { calls: [{ name: "add_to_cart", args: { product_id: "LB-001", color: "black", quantity: 2 } }] },
+    { calls: [{ name: "save_delivery_details", args: { name: "Kasun Perera", address: "45 Temple Rd", city: "Nugegoda" } }, { name: "view_cart", args: {} }] },
+    { text: "2 x Urban Laptop Backpack (Black) Rs. 13,900 + delivery Rs. 350 = *Rs. 14,250*. Confirm?" },
+  ];
+  await text(CUSTOMER, "2ක් black ඕන. Kasun Perera, 45 Temple Rd, Nugegoda");
+  await sleep(800);
+  const fr = geminiCalls[2].contents.at(-1).parts;
+  assert.equal(fr[1].functionResponse.response.cart.total, 14250);
+  ok("add_to_cart + delivery details -> correct total from code (Rs 14,250)");
+
+  reset();
+  script = [{ calls: [{ name: "place_order", args: { payment_method: "bank_transfer", customer_confirmed: true } }] }, { text: "Thank you! Your order *ORD-1001* is placed 🙏" }];
+  await text(CUSTOMER, "ow confirm, bank transfer");
+  await sleep(1200);
+  const c = to(CUSTOMER);
+  assert.ok(sent.some((m) => m.upload > 1000), "invoice PDF uploaded");
+  assert.equal(c[0].type, "document");
+  assert.equal(c[0].document.filename, "Invoice-ORD-1001.pdf");
+  assert.match(c[1].text.body, /ORD-1001.*Rs\. 14,250\.00[\s\S]*000 1234 5678/);
+  assert.match(c[2].text.body, /ORD-1001/);
+  assert.match(to(OWNER)[0].text.body, /New order ORD-1001[\s\S]*From ad: Urban Laptop Backpack/);
+  ok("place_order -> PDF invoice + bank details to customer, alert to owner");
+
+  // stock went down
+  reset();
+  script = [{ text: "x" }];
+  await text(CUSTOMER, "stock?");
+  await sleep(600);
+  assert.match(geminiCalls[0].systemInstruction.parts[0].text, /Black \| .*|Black, Grey/);
+  assert.match(geminiCalls[0].systemInstruction.parts[0].text, /Their orders: ORD-1001/);
+  ok("order remembered in customer context");
+
+  // 5. Customer sends payment slip photo
+  reset();
+  script = [{ calls: [{ name: "record_payment_slip", args: { order_id: "ORD-1001" } }] }, { text: "Got your slip 🙏 We'll confirm shortly." }];
+  await hook(CUSTOMER, { type: "image", image: { id: "PHOTO1", mime_type: "image/jpeg" } });
+  await sleep(1000);
+  assert.ok(geminiCalls[0].contents.at(-1).parts[0].inline_data, "photo sent to Gemini");
+  assert.equal(to(OWNER)[0].type, "image");
+  assert.match(to(OWNER)[0].image.caption, /paid ORD-1001/);
+  ok("slip photo -> Gemini sees it, owner gets the slip with confirm instructions");
+
+  // 6. Owner confirms by WhatsApp
+  reset();
+  await text(OWNER, "paid ORD-1001");
+  await sleep(300);
+  assert.match(to(CUSTOMER)[0].text.body, /Payment received for order \*ORD-1001\*/);
+  assert.match(to(OWNER)[0].text.body, /ORD-1001 → Paid/);
+  assert.equal(geminiCalls.length, 0);
+  await text(OWNER, "shipped ORD-1001 Pronto PX123");
+  await sleep(300);
+  assert.match(to(CUSTOMER)[1].text.body, /shipped[\s\S]*PX123/);
+  ok("owner 'paid' and 'shipped' commands -> customer notified");
+
+  // 7. Order tracking
+  reset();
+  script = [{ calls: [{ name: "get_order_status", args: { order_id: "ord-1001" } }] }, { text: "Shipped 🚚" }];
+  await text(CUSTOMER, "ORD-1001 koheda?");
+  await sleep(700);
+  const st = geminiCalls[1].contents.at(-1).parts[0].functionResponse.response.orders[0];
+  assert.equal(st.status, "Shipped");
+  assert.equal(st.tracking, "Pronto PX123");
+  ok("order status lookup");
+
+  // 8. Another customer can't see this order
+  reset();
+  script = [{ calls: [{ name: "get_order_status", args: { order_id: "ORD-1001" } }] }, { text: "Not found" }];
+  await text("94770000002", "ORD-1001 status?");
+  await sleep(700);
+  assert.ok(geminiCalls[1].contents.at(-1).parts[0].functionResponse.response.error);
+  ok("orders are private to the customer's number");
+
+  // 9. place_order refuses without confirmation / out of stock
+  reset();
+  script = [{ calls: [{ name: "add_to_cart", args: { product_id: "LB-003", color: "Black", quantity: 9 } }] }, { text: "Only 5 left" }];
+  await text("94770000002", "9 executive bags");
+  await sleep(700);
+  assert.match(geminiCalls[1].contents.at(-1).parts[0].functionResponse.response.error, /Only 5 left/);
+  ok("can't order more than stock");
+
+  // 10. Handoff to staff: bot goes quiet (no typing), staff reply, auto-resume after timeout
+  const C2 = "94770000002";
+  reset();
+  script = [{ calls: [{ name: "call_staff", args: { reason: "wants to return an order" } }] }, { text: "A team member will reply soon 🙏" }];
+  await text(C2, "I want to return my bag");
+  await sleep(700);
+  assert.match(to(OWNER)[0].text.body, /needs a person[\s\S]*reply 94770000002/);
+  reset(); typingCount = 0;
+  await text(C2, "hello?");
+  await sleep(500);
+  assert.equal(geminiCalls.length, 0);
+  assert.equal(typingCount, 1, "blue ticks only, no typing indicator while paused");
+  assert.equal(to(C2).length, 1);
+  assert.match(to(C2)[0].text.body, /team member has been notified[\s\S]*Type \*bot\*/);
+  await text(C2, "anyone?"); await sleep(300);
+  assert.equal(to(C2).length, 1, "waiting note not repeated within 10 min");
+  ok("handoff -> owner alerted; bot quiet, one 'team will reply' note, no AI calls");
+
+  reset();
+  await text(OWNER, "reply 94770000002 Hi, this is Nimal from the shop. Sure, we can exchange it.");
+  await sleep(300);
+  assert.equal(to(C2)[0].text.body, "Hi, this is Nimal from the shop. Sure, we can exchange it.");
+  cookie = await login();
+  const listHtml = await (await admin("/customers?tab=waiting")).text();
+  assert.match(listHtml, /94770000002[\s\S]*Waiting for staff/);
+  const adminHtml = await (await admin("/customers/94770000002")).text();
+  assert.match(adminHtml, /Waiting for staff[\s\S]*hello\?[\s\S]*this is Nimal/);
+  ok("owner 'reply' command reaches customer; admin shows waiting chat with history");
+
+  reset();
+  await sleep(1900); // > HANDOFF_TIMEOUT
+  script = [{ text: "Sorry for the wait! How can I help?" }];
+  await text(C2, "thanks, what now?");
+  await sleep(800);
+  assert.equal(geminiCalls.length, 1);
+  const turn = geminiCalls[0].contents.at(-1).parts.at(-1).text;
+  assert.match(turn, /nobody replied in time/);
+  assert.equal(geminiCalls[0].contents.at(-2).role, "model");
+  assert.match(geminiCalls[0].contents.at(-2).parts[0].text, /Nimal/);
+  ok("auto-resume after timeout; AI sees the staff reply in memory");
+
+  // customer types "bot" to get the assistant back
+  reset();
+  script = [{ calls: [{ name: "call_staff", args: { reason: "refund" } }] }, { text: "ok" }];
+  await text(C2, "refund please"); await sleep(600);
+  reset(); script = [{ text: "Sorry for the wait, I'm here!" }];
+  await text(C2, "bot"); await sleep(600);
+  assert.equal(to(C2).at(-1).text.body, "Sorry for the wait, I'm here!");
+  assert.match(geminiCalls[0].contents.at(-1).parts.at(-1).text, /nobody replied in time/);
+  ok("customer types 'bot' -> assistant comes back");
+
+  // owner commands work with a slash
+  reset();
+  await text(OWNER, "/orders"); await sleep(300);
+  assert.equal(geminiCalls.length, 0);
+  assert.match(to(OWNER)[0].text.body, /ORD-1001|No open orders/);
+  ok("'/orders' works as an owner command");
+
+  // resume command
+  reset();
+  script = [{ calls: [{ name: "call_staff", args: { reason: "x" } }] }, { text: "ok" }];
+  await text(C2, "human please"); await sleep(600);
+  await text(OWNER, "resume 94770000002"); await sleep(200);
+  reset(); script = [{ text: "back" }];
+  await text(C2, "hi"); await sleep(600);
+  assert.equal(to(C2)[0].text.body, "back");
+  ok("'resume' turns the bot back on");
+
+  // 10b. Voice notes: transcribed, then handled like text (and remembered)
+  reset();
+  script = [{ text: "මට කළු පාට laptop backpack එකක් ඕන. කොච්චරද?" }, { text: "කළු Urban Laptop Backpack එක *Rs. 6,950*යි 😊" }];
+  await hook("94770000005", { type: "audio", audio: { id: "VOICE1", mime_type: "audio/ogg; codecs=opus", voice: true } });
+  await sleep(800);
+  assert.equal(geminiCalls.length, 2);
+  const tr = geminiCalls[0];
+  assert.equal(tr.contents[0].parts[0].inline_data.mime_type, "audio/ogg");
+  assert.match(tr.systemInstruction.parts[0].text, /Sinhala, Tamil, English/);
+  assert.ok(!tr.tools, "no tools for transcription");
+  assert.match(geminiCalls[1].contents.at(-1).parts.at(-1).text, /^\[voice note\] මට කළු පාට laptop backpack/);
+  assert.equal(to("94770000005")[0].text.body, "කළු Urban Laptop Backpack එක *Rs. 6,950*යි 😊");
+  ok("Sinhala voice note -> transcribed -> answered in Sinhala");
+
+  reset();
+  script = [{ text: "" }, { text: "Sorry, I couldn't hear that. Could you type it?" }];
+  await hook("94770000005", { type: "audio", audio: { id: "VOICE1", mime_type: "audio/ogg; codecs=opus", voice: true } });
+  await sleep(800);
+  assert.match(geminiCalls[1].contents.at(-1).parts.at(-1).text, /silent or unclear/);
+  ok("unclear voice note -> asks them to repeat");
+
+  // 11. Follow-ups for quiet customers
+  const followups = require("../lib/followups");
+  const C3 = "94770000003", C4 = "94770000004";
+  reset();
+  script = [{ calls: [{ name: "add_to_cart", args: { product_id: "SB-001", color: "Olive", quantity: 1 } }] }, { text: "Added! Anything else?" }];
+  await text(C3, "1 olive sling bag");
+  await sleep(700);
+  const t0 = Date.now();
+  reset();
+  await followups.runDue(t0 + 30 * 60e3);
+  assert.equal(to(C3).length, 0, "too early");
+  await followups.runDue(t0 + 61 * 60e3);
+  assert.equal(to(C3).length, 1);
+  assert.match(to(C3)[0].interactive.body.text, /Kasun|Crossbody Sling Bag \(Olive\) is still waiting in your cart/);
+  assert.equal(to(C3)[0].interactive.action.buttons[0].reply.id, "checkout");
+  await followups.runDue(t0 + 90 * 60e3);
+  assert.equal(to(C3).length, 1, "not repeated");
+  await followups.runDue(t0 + 20.5 * 3600e3);
+  assert.equal(to(C3).length, 2);
+  assert.match(to(C3)[1].interactive.body.text, /Last reminder/);
+  await followups.runDue(t0 + 23.9 * 3600e3);
+  assert.equal(to(C3).length, 2, "nothing after the 24h window / max 2");
+  ok("quiet customer with a cart -> nudge after 1h, last nudge at 20h, then stop");
+
+  // tapping "Complete order" goes to the AI, and resets the sequence
+  reset();
+  script = [{ text: "Great! What's your name and address?" }];
+  await hook(C3, { type: "interactive", interactive: { type: "button_reply", button_reply: { id: "checkout", title: "✅ Complete order" } } });
+  await sleep(600);
+  assert.match(geminiCalls[0].contents.at(-1).parts.at(-1).text, /complete my order/);
+  assert.match(geminiCalls[0].contents.at(-2).parts[0].text, /Last reminder/, "AI sees the reminder in memory");
+  ok("'Complete order' button continues the order with the AI");
+
+  // stop opts out
+  reset();
+  await text(C3, "STOP"); await sleep(300);
+  assert.match(to(C3)[0].text.body, /won't send you reminders/);
+  await followups.runDue(Date.now() + 2 * 3600e3);
+  assert.equal(to(C3).length, 1);
+  ok("'stop' turns reminders off");
+
+  // 12. Unpaid bank-transfer order: reminders then auto-cancel
+  reset();
+  script = [
+    { calls: [{ name: "add_to_cart", args: { product_id: "WB-001", color: "Brown", quantity: 1 } }, { name: "save_delivery_details", args: { name: "Amali Silva", address: "1 Lake Rd", city: "Kandy" } }] },
+    { calls: [{ name: "place_order", args: { payment_method: "bank_transfer", customer_confirmed: true } }] },
+    { text: "Thanks! Order placed." },
+  ];
+  await text(C4, "order the brown briefcase, Amali Silva, 1 Lake Rd, Kandy, bank transfer, yes confirm");
+  await sleep(1200);
+  const orderId = to(C4).find((m) => m.type === "document").document.filename.match(/ORD-\d+/)[0];
+  const stockAfterOrder = await require("../lib/shop").getStock(require("../lib/shop").findProduct("WB-001"), "Brown");
+  const t1 = Date.now();
+  reset();
+  await followups.runDue(t1 + 2 * 3600e3);
+  assert.equal(to(C4).length, 0);
+  await followups.runDue(t1 + 3.1 * 3600e3);
+  assert.equal(to(C4).length, 1);
+  assert.match(to(C4)[0].text.body, new RegExp(`reminder about your order \\*${orderId}\\*[\\s\\S]*000 1234 5678`));
+  await followups.runDue(t1 + 20.2 * 3600e3);
+  assert.equal(to(C4).length, 2);
+  assert.match(to(C4)[1].text.body, /reserved until/);
+  await followups.runDue(t1 + 21 * 3600e3);
+  assert.equal(to(C4).length, 2, "no extra reminders");
+  ok("unpaid order -> reminder with bank details at 3h, 'reserved until' at 20h");
+
+  reset();
+  await followups.runDue(t1 + 24.1 * 3600e3);
+  assert.match(to(C4)[0].text.body, new RegExp(`${orderId}\\* has been cancelled`));
+  assert.match(to(OWNER)[0].text.body, /auto-cancelled/);
+  const stockNow = await require("../lib/shop").getStock(require("../lib/shop").findProduct("WB-001"), "Brown");
+  assert.equal(stockNow, stockAfterOrder + 1, "stock released");
+  ok("not paid in 24h -> auto-cancelled, stock released, owner told");
+
+  // paid orders get no reminders
+  reset();
+  await followups.runDue(t1 + 3.1 * 3600e3);
+  assert.equal(to(CUSTOMER).length, 0);
+  ok("paid/shipped orders are left alone");
+
+  // /cron endpoint
+  const cron = await (await fetch(url + "/cron")).json();
+  assert.ok("followups" in cron);
+  ok("/cron endpoint runs the check");
+
+  // 13. Templates: created automatically, used when the 24h window is closed
+  const templates = require("../lib/templates");
+  await templates.ensureTemplates();
+  assert.deepEqual(tplStore.map((t) => t.name).sort(), Object.keys(templates.DEFS).sort());
+  assert.ok(tplStore.every((t) => t.category === "UTILITY" && !/^\{\{|\}\}$/.test(t.text.trim())));
+  await templates.ensureTemplates();
+  assert.equal(tplStore.length, Object.keys(templates.DEFS).length, "not created twice");
+  ok("templates created once in the WhatsApp account (utility, no variable at start/end)");
+
+  // customer C2 last wrote 2 days ago -> "shipped" goes out as a template
+  reset();
+  await store.set("inbound:94770000002", new Date(Date.now() - 48 * 3600e3).toISOString());
+  const o2 = { id: "ORD-2001", wa_id: "94770000002", created_at: new Date().toISOString(), items: [], subtotal: 100, delivery_fee: 450, total: 550, customer: {}, payment_method: "cod", status: "cod_confirmed", history: [] };
+  await store.set("order:ORD-2001", o2);
+  await text(OWNER, "shipped ORD-2001 Pronto PX9 9"); await sleep(400);
+  const tmsg = to("94770000002")[0];
+  assert.equal(tmsg.type, "template");
+  assert.equal(tmsg.template.name, "order_shipped");
+  assert.deepEqual(tmsg.template.components[0].parameters.map((p) => p.text), ["ORD-2001", "Pronto PX9 9", "2-4 working days"]);
+  assert.match(to(OWNER)[0].text.body, /template, outside 24h/);
+  ok("outside 24h -> 'shipped' sent as approved template; owner told how it was sent");
+
+  // window looks open but WhatsApp says closed (131047) -> template fallback
+  reset();
+  expired.add("94770000002");
+  await store.set("inbound:94770000002", new Date().toISOString());
+  await text(OWNER, "delivered ORD-2001"); await sleep(400);
+  assert.equal(to("94770000002")[0].template.name, "order_delivered");
+  expired.delete("94770000002");
+  ok("WhatsApp 'outside window' error -> falls back to the template");
+
+  // inside 24h -> normal friendly text
+  reset();
+  await store.set("order:ORD-2002", { ...o2, id: "ORD-2002", status: "awaiting_payment" });
+  await text(OWNER, "paid ORD-2002"); await sleep(400);
+  assert.equal(to("94770000002")[0].type, "text");
+  ok("inside 24h -> normal message");
+
+  // owner alerts outside the owner's window -> staff_alert template
+  reset();
+  await store.set("inbound:" + OWNER, new Date(Date.now() - 30 * 3600e3).toISOString());
+  await require("../lib/shop").notifyOwners("🛍️ New order ORD-3000\n1 x Bag\nTotal Rs. 1,000.00");
+  assert.equal(to(OWNER)[0].template.name, "staff_alert");
+  assert.match(to(OWNER)[0].template.components[0].parameters[0].text, /New order ORD-3000 \| 1 x Bag \| Total/);
+  ok("owner alerts outside 24h -> staff_alert template");
+
+  // 14. Admin dashboard
+  const unauth = await fetch(url + "/admin/orders", { redirect: "manual" });
+  assert.equal(unauth.status, 302);
+  assert.match(unauth.headers.get("location"), /\/admin\/login/);
+  const bad = await fetch(url + "/admin/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "username=admin&password=nope" });
+  assert.equal(bad.status, 401);
+  assert.equal((await fetch(url + "/admin/orders/new", { method: "POST", redirect: "manual" })).status, 401);
+  cookie = await login();
+  const page = await (await admin("/orders")).text();
+  assert.match(page, /ORD-1001/);
+  assert.match(page, /Kasun Perera/);
+  assert.match(page, /Orders[\s\S]*Products[\s\S]*Customers[\s\S]*Settings/);
+  assert.match(await (await admin("/settings?tab=whatsapp")).text(), /order_shipped[\s\S]*APPROVED/);
+  for (const p of ["/orders?tab=toship", "/orders/ORD-1001", "/products", "/products/LB-001", "/products/new", "/products/categories", "/customers", "/settings?tab=delivery", "/settings?tab=chatbot", "/orders/new"])
+    assert.equal((await admin(p)).status, 200, p);
+  ok("dashboard: login screen, wrong password refused, all screens load");
+
+  // home screen with sales numbers
+  const homeHtml = await (await admin("/home")).text();
+  assert.match(homeHtml, /Needs your attention/);
+  assert.match(homeHtml, /Daily sales[\s\S]*<svg/);
+  assert.match(homeHtml, /Best-selling bags[\s\S]*sold/);
+  assert.match(homeHtml, /ORD-1001/);
+  for (const d of ["7", "90"]) assert.equal((await admin("/home?days=" + d)).status, 200);
+  assert.match((await admin("/")).headers.get("location"), /\/admin\/home/);
+  ok("home screen: attention tiles, sales stats, daily chart, best sellers");
+
+  // search, filters and Excel export
+  let fh = await (await admin("/orders?q=kasun")).text();
+  assert.match(fh, /ORD-1001/);
+  assert.doesNotMatch(await (await admin("/orders?q=nobody-like-this")).text(), /ORD-1001/);
+  assert.match(await (await admin("/orders?range=today&pay=bank")).text(), /ORD-1001/);
+  assert.doesNotMatch(await (await admin("/orders?range=custom&from=2020-01-01&to=2020-01-31")).text(), /ORD-1001<\/b>/);
+  assert.doesNotMatch(await (await admin("/orders?src=manual")).text(), /ORD-1001<\/b>/);
+  const csvRes = await admin("/orders.csv?q=kasun");
+  assert.match(csvRes.headers.get("content-disposition"), /orders-.*\.csv/);
+  const csv = await csvRes.text();
+  assert.match(csv, /^\ufeff?Order,Date,Status/);
+  assert.match(csv, /ORD-1001,.*Kasun Perera/);
+  assert.match(await (await admin("/customers.csv")).text(), /Name,WhatsApp/);
+  assert.match(await (await admin("/products.csv")).text(), /LB-001/);
+  assert.equal((await admin("/customers?tab=repeat&sort=spent&city=col")).status, 200);
+  assert.equal((await admin("/products?sort=stock_lo&q=black")).status, 200);
+  ok("search + filters (date, payment, source) and Excel exports for orders, customers, stock");
+
+  // staff logins and roles
+  let tm = await form("/team/new", { name: "Nimal", username: "nimal", password: "staffpass1", role: "staff" });
+  assert.match(tm.headers.get("location"), /ok=/);
+  tm = await form("/team/new", { name: "Manel", username: "manel", password: "manager99", role: "manager" });
+  assert.match(tm.headers.get("location"), /ok=/);
+  const teamHtml = await (await admin("/settings?tab=team")).text(); assert.match(teamHtml, /Nimal/); assert.match(teamHtml, /Manel/);
+  const loginAs = async (u, pw) => {
+    const lr = await fetch(url + "/admin/login", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: `username=${u}&password=${pw}` });
+    return (lr.headers.get("set-cookie") || "").split(";")[0];
+  };
+  assert.equal(await loginAs("nimal", "wrongpass"), "");
+  const staffCookie = await loginAs("nimal", "staffpass1");
+  assert.match(staffCookie, /^adm=/);
+  const as = (ck, p, opts = {}) => fetch(url + "/admin" + p, { redirect: "manual", ...opts, headers: { cookie: ck, ...(opts.headers || {}) } });
+  for (const p of ["/home", "/orders", "/orders/ORD-1001", "/customers", "/products", "/account"]) assert.equal((await as(staffCookie, p)).status, 200, "staff " + p);
+  for (const p of ["/settings", "/settings?tab=team", "/products/LB-001", "/products/new", "/orders.csv", "/customers.csv"]) assert.equal((await as(staffCookie, p)).status, 403, "staff blocked " + p);
+  const staffNav = await (await as(staffCookie, "/orders")).text();
+  assert.doesNotMatch(staffNav, /Export to Excel/);
+  assert.doesNotMatch(staffNav, /href="\/admin\/settings"/);
+  // staff can change an order status, and it records who did it
+  tm = await as(staffCookie, "/orders/ORD-1001/status", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "status=paid" });
+  assert.equal(tm.status, 302);
+  assert.match(await (await admin("/orders/ORD-1001")).text(), /by Nimal/);
+  // manager: settings yes, team/whatsapp no
+  const mgr = await loginAs("manel", "manager99");
+  assert.equal((await as(mgr, "/settings?tab=delivery")).status, 200);
+  assert.equal((await as(mgr, "/settings?tab=team")).status, 403);
+  assert.equal((await as(mgr, "/settings?tab=whatsapp")).status, 403);
+  assert.equal((await as(mgr, "/orders.csv")).status, 200);
+  // disabling logs them out straight away
+  tm = await form("/team/nimal", { name: "Nimal", role: "staff" });
+  assert.equal((await as(staffCookie, "/home")).status, 302);
+  assert.equal(await loginAs("nimal", "staffpass1"), "");
+  ok("staff logins: roles limit screens, actions are recorded, disabling blocks at once");
+
+  // manual order reserves stock
+  const shopMod = require("../lib/shop");
+  const lb = shopMod.findProduct("LB-001");
+  const before = await shopMod.getStock(lb, "Black");
+  let r = await form("/orders/new", { wa_id: "0779998887", name: "Walk-in Nimali", address: "5 Lake Rd", city: "Kandy", item: "LB-001|Black", qty: "2", price: "", payment_method: "cod", status: "cod_confirmed", delivery_fee: "" });
+  assert.equal(r.status, 302);
+  const newId = r.headers.get("location").match(/ORD-\d+/)[0];
+  const mo = await shopMod.getOrder(newId);
+  assert.equal(mo.wa_id, "94779998887");
+  assert.equal(mo.total, 6950 * 2 + 450);
+  assert.equal(await shopMod.getStock(lb, "Black"), before - 2);
+  r = await form("/orders/new", { wa_id: "0779998887", name: "X", address: "Y", city: "Kandy", item: "LB-001|Black", qty: "999", payment_method: "cod" });
+  assert.equal(r.status, 400);
+  assert.match(await r.text(), /Only \d+ left/);
+  await form(`/orders/${newId}/status`, { status: "cancelled", note: "test" });
+  assert.equal(await shopMod.getStock(lb, "Black"), before);
+  ok("manual order: stock reserved, too much refused, cancel puts stock back");
+
+  // stock edit + new product with photo
+  await form("/products/LB-002/stock", { "s:Black": "1", "s:Brown": "0" });
+  assert.equal(shopMod.findProduct("LB-002").colors.Black, 1);
+  const fd = new FormData();
+  Object.entries({ name: "Kids School Bag", price: "3500", category: "backpacks", description: "Light school bag", look: "small blue backpack with cartoon print", "color_name": "Blue", "color_stock": "7", active: "1" }).forEach(([k, v]) => fd.append(k, v));
+  const png = fs.readFileSync(path.join(__dirname, "..", "public", "products", "LB-001.png"));
+  fd.append("photo", new Blob([png], { type: "image/png" }), "kids.png");
+  r = await admin("/products/new", { method: "POST", body: fd });
+  assert.equal(r.status, 302, await r.clone().text());
+  const kid = shopMod.findProduct("B-001");
+  assert.ok(kid, "auto id from category");
+  assert.equal(kid.colors.Blue, 7);
+  assert.equal((await fetch(url + "/products/" + kid.image)).status, 200);
+  // hide another product
+  const tb = shopMod.findProduct("TB-001");
+  const tbForm = { name: tb.name, price: String(tb.price), category: tb.category, description: tb.description, look: tb.look };
+  const tfd = new URLSearchParams(tbForm); Object.entries(tb.colors).forEach(([c, n]) => { tfd.append("color_name", c); tfd.append("color_stock", n); });
+  r = await admin("/products/TB-001", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: tfd.toString() });
+  assert.equal(r.status, 302);
+  assert.equal(tb.active, false);
+  ok("products: stock edit, add product with photo (served), hide product");
+
+  // settings + custom chatbot rules reach the AI
+  await form("/settings", { section: "shop", name: "Colombo Bag Co", tagline: "Bags for everyone", business_type: "bag shop", phone: "011", hours: "9-5", address: "Colombo", low_stock: "2" });
+  await form("/settings", { section: "chatbot", persona: "Very polite", rules: "Never give discounts above 5%.", info: "Showroom in Nugegoda." });
+  await form("/settings", { section: "delivery", colombo_fee: "300", outstation_fee: "500", days_colombo: "1 day", days_outstation: "3 days", free_over: "0", colombo_cities: "colombo, nugegoda", pm_bank: "1", cod_max: "0", bank: "B", branch: "Br", account_name: "AN", account_number: "123", payment_deadline_hours: "24" });
+  assert.equal((await store.get("cfg:shop")).bot.rules, "Never give discounts above 5%.");
+  reset();
+  script = [{ text: "Sure!" }];
+  await text("94770000077", "any discount?");
+  await sleep(700);
+  const sys = geminiCalls[0].systemInstruction.parts[0].text;
+  assert.match(sys, /assistant of Colombo Bag Co/);
+  assert.match(sys, /SHOP RULES[\s\S]*Never give discounts above 5%[\s\S]*Showroom in Nugegoda/);
+  assert.match(sys, /Colombo area Rs\. 300/);
+  assert.match(sys, /Payment: bank transfer\./);
+  assert.match(sys, /B-001 \| Kids School Bag/);
+  assert.doesNotMatch(sys, /TB-001/);
+  assert.deepEqual(geminiCalls[0].tools[0].functionDeclarations.find((f) => f.name === "place_order").parameters.properties.payment_method.enum, ["bank_transfer"]);
+  assert.match(await (await admin("/orders")).text(), /Colombo Bag Co/);
+  ok("settings saved; shop details, delivery, payments and owner's rules go into the chatbot");
+
+  // 15. Product image served
+  const img = await fetch(url + "/products/LB-001.png");
+  assert.equal(img.status, 200);
+  ok("product photos served at /products/");
+
+  console.log(`\nAll ${pass} checks passed`);
+  server.close(); fake.close();
+  setTimeout(() => process.exit(0), 300);
+})().catch((e) => { console.error("FAILED:", e); process.exit(1); });

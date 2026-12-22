@@ -1,0 +1,19 @@
+{
+  "name": "whatsapp-ai-bot",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node test/sim.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^2.5.0",
+    "pdfkit": "^0.15.2",
+    "pg": "^8.23.1"
+  }
+}

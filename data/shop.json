@@ -1,0 +1,29 @@
+{
+  "name": "Lanka Bag House",
+  "tagline": "Quality bags for work, school and travel",
+  "phone": "+94 71 000 0000",
+  "address": "No. 12, Main Street, Colombo 03",
+  "hours": "Every day 9 AM to 8 PM (the bot answers 24/7)",
+  "currency": "LKR",
+  "delivery": {
+    "colombo_fee": 350,
+    "outstation_fee": 450,
+    "colombo_cities": ["colombo", "dehiwala", "mount lavinia", "nugegoda", "maharagama", "kotte", "battaramulla", "rajagiriya", "wattala", "kelaniya", "moratuwa", "kolonnawa"],
+    "free_over": 15000,
+    "days_colombo": "1-2 working days",
+    "days_outstation": "2-4 working days"
+  },
+  "payment_methods": ["bank_transfer", "cod"],
+  "cod_max": 20000,
+  "bank": {
+    "bank": "SAMPLE Bank PLC",
+    "branch": "Colombo Main",
+    "account_name": "Lanka Bag House (Pvt) Ltd",
+    "account_number": "000 1234 5678"
+  },
+  "policies": {
+    "returns": "Exchange within 7 days if the bag is unused and has its tags. Damaged items are replaced free.",
+    "warranty": "6 months warranty on zips and stitching for all bags.",
+    "payment_deadline_hours": 24
+  }
+}

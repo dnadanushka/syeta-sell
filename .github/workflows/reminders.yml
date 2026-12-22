@@ -1,0 +1,17 @@
+# Wakes the bot every 30 minutes so payment reminders and follow-ups go out on time,
+# even while Render's free server is asleep. Each run takes a few seconds.
+name: reminders
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Run due reminders
+        run: |
+          URL="${{ vars.BOT_URL || 'https://whatsapp-ai-bot-3mau.onrender.com' }}/cron"
+          # the free server can take ~1 min to wake up
+          curl -fsS --retry 3 --retry-delay 20 --retry-all-errors --max-time 120 "$URL"

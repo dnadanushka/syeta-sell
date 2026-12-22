@@ -1,0 +1,131 @@
+{
+  "categories": [
+    { "id": "laptop-bags", "name": "Laptop Bags", "description": "Padded bags and backpacks for 14-17 inch laptops" },
+    { "id": "work-bags", "name": "Work Bags", "description": "Office bags, briefcases and totes" },
+    { "id": "side-bags", "name": "Side Bags", "description": "Cross-body and shoulder bags for daily use" },
+    { "id": "backpacks", "name": "Backpacks", "description": "Everyday and school backpacks" },
+    { "id": "travel-bags", "name": "Travel Bags", "description": "Duffels and weekender bags" }
+  ],
+  "products": [
+    {
+      "id": "LB-001",
+      "name": "Urban Laptop Backpack",
+      "category": "laptop-bags",
+      "price": 6950,
+      "colors": { "Black": 12, "Grey": 6, "Navy": 0 },
+      "description": "Water-resistant backpack, padded 15.6 inch laptop pocket, USB charging port, 3 compartments, 28L.",
+      "look": "black or grey rectangular backpack with a front zip pocket and a side USB port",
+      "image": "LB-001.png",
+      "ad_ids": [],
+      "ad_keywords": ["urban", "laptop backpack", "usb backpack"]
+    },
+    {
+      "id": "LB-002",
+      "name": "SlimPro Laptop Sleeve Bag",
+      "category": "laptop-bags",
+      "price": 3950,
+      "colors": { "Black": 20, "Brown": 8 },
+      "description": "Slim padded shoulder bag for 14 inch laptops, detachable strap, front pocket for charger.",
+      "look": "thin flat shoulder bag, black or brown, with a short handle and long strap",
+      "image": "LB-002.png",
+      "ad_ids": [],
+      "ad_keywords": ["slimpro", "laptop sleeve", "sleeve bag"]
+    },
+    {
+      "id": "LB-003",
+      "name": "Executive 17\" Laptop Bag",
+      "category": "laptop-bags",
+      "price": 8950,
+      "colors": { "Black": 5 },
+      "description": "Large expandable laptop bag for 17 inch laptops, trolley strap, many organiser pockets.",
+      "look": "large black boxy laptop bag with two handles and a shoulder strap",
+      "image": "LB-003.png",
+      "ad_ids": [],
+      "ad_keywords": ["executive", "17 inch"]
+    },
+    {
+      "id": "WB-001",
+      "name": "Classic Leather Briefcase",
+      "category": "work-bags",
+      "price": 12500,
+      "colors": { "Brown": 4, "Black": 3 },
+      "description": "Genuine leather briefcase, fits 15 inch laptop and A4 files, brass buckles.",
+      "look": "brown or black leather briefcase with flap and two buckles",
+      "image": "WB-001.png",
+      "ad_ids": [],
+      "ad_keywords": ["leather briefcase", "briefcase"]
+    },
+    {
+      "id": "WB-002",
+      "name": "Office Tote for Women",
+      "category": "work-bags",
+      "price": 5450,
+      "colors": { "Beige": 10, "Black": 7, "Maroon": 3 },
+      "description": "Structured PU leather tote, fits 14 inch laptop, zip top, inner pouch.",
+      "look": "structured tote bag with two top handles, beige, black or maroon",
+      "image": "WB-002.png",
+      "ad_ids": [],
+      "ad_keywords": ["office tote", "tote", "ladies office bag"]
+    },
+    {
+      "id": "SB-001",
+      "name": "Crossbody Sling Bag",
+      "category": "side-bags",
+      "price": 2450,
+      "colors": { "Black": 25, "Olive": 9, "Blue": 0 },
+      "description": "Light sling bag for phone, wallet and power bank. Water-resistant, anti-theft back zip.",
+      "look": "small diagonal chest or sling bag with one strap",
+      "image": "SB-001.png",
+      "ad_ids": [],
+      "ad_keywords": ["sling", "crossbody", "chest bag"]
+    },
+    {
+      "id": "SB-002",
+      "name": "Canvas Messenger Side Bag",
+      "category": "side-bags",
+      "price": 3250,
+      "colors": { "Khaki": 11, "Grey": 5 },
+      "description": "Canvas messenger bag with flap, fits a tablet, adjustable shoulder strap.",
+      "look": "canvas messenger bag with a flap front, khaki or grey",
+      "image": "SB-002.png",
+      "ad_ids": [],
+      "ad_keywords": ["messenger", "canvas side bag"]
+    },
+    {
+      "id": "SB-003",
+      "name": "Mini Shoulder Bag",
+      "category": "side-bags",
+      "price": 2950,
+      "colors": { "Pink": 6, "White": 4, "Black": 8 },
+      "description": "Small ladies shoulder bag with chain strap and magnetic clasp.",
+      "look": "small ladies handbag with a chain strap",
+      "image": "SB-003.png",
+      "ad_ids": [],
+      "ad_keywords": ["mini bag", "shoulder bag", "ladies side bag"]
+    },
+    {
+      "id": "BP-001",
+      "name": "School Backpack 30L",
+      "category": "backpacks",
+      "price": 4250,
+      "colors": { "Blue": 15, "Red": 10, "Black": 12 },
+      "description": "Strong school backpack, padded straps, bottle pockets, rain cover included.",
+      "look": "colourful school backpack with two side bottle pockets",
+      "image": "BP-001.png",
+      "ad_ids": [],
+      "ad_keywords": ["school bag", "school backpack"]
+    },
+    {
+      "id": "TB-001",
+      "name": "Weekender Duffel Bag",
+      "category": "travel-bags",
+      "price": 7450,
+      "colors": { "Navy": 6, "Black": 4 },
+      "description": "45L duffel with shoe compartment, shoulder strap and trolley sleeve.",
+      "look": "large cylinder duffel bag with two handles",
+      "image": "TB-001.png",
+      "ad_ids": [],
+      "ad_keywords": ["duffel", "travel bag", "weekender"]
+    }
+  ]
+}
