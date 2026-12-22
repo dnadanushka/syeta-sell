@@ -252,6 +252,12 @@ async function handleBatch(from, batch, profileName) {
   if (batch.length === 1 && batch[0].tap && !ref) {
     const tap = batch[0].tap;
     if (tap === "menu") { await shop.sendCategoryMenu(from); return shop.saveSession(s); }
+    if (/^cod(ok|no):/.test(tap)) {
+      const r = await shop.handleCodTap(from, tap);
+      shop.remember(s, "user", batch[0].text);
+      shop.remember(s, "model", `[COD order ${r}]`);
+      return shop.saveSession(s);
+    }
     if (tap.startsWith("cat:") && (await shop.sendCategoryList(from, tap.slice(4)))) return shop.saveSession(s);
     if (tap.startsWith("prod:")) {
       const p = shop.findProduct(tap.slice(5));

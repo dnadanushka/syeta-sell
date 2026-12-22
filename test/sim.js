@@ -341,6 +341,54 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   assert.equal(to(C3).length, 1);
   ok("'stop' turns reminders off");
 
+  // 11b. Cash on delivery: the customer must tap Confirm; reminder, then cancel if never confirmed
+  {
+    const shopM = require("../lib/shop");
+    const tap = (from, id, title) => hook(from, { type: "interactive", interactive: { type: "button_reply", button_reply: { id, title } } });
+    const C6 = "94770000006", C7 = "94770000007";
+    const codOrder = async (who) => {
+      reset();
+      script = [
+        { calls: [{ name: "add_to_cart", args: { product_id: "WB-001", color: "Brown", quantity: 1 } }, { name: "save_delivery_details", args: { name: "Saman", address: "2 Hill St", city: "Kandy" } }] },
+        { calls: [{ name: "place_order", args: { payment_method: "cod", customer_confirmed: true } }] },
+        { text: "Thanks! Please tap Confirm order." },
+      ];
+      await text(who, "brown briefcase, Saman, 2 Hill St, Kandy, cash on delivery, yes");
+      await sleep(1200);
+      const msg = to(who).find((m) => m.type === "interactive");
+      assert.ok(msg, "confirm buttons sent");
+      assert.match(msg.interactive.body.text, /cash on delivery[\s\S]*Confirm order/);
+      return msg.interactive.action.buttons[0].reply.id.split(":")[1];
+    };
+    const idA = await codOrder(C6);
+    assert.equal((await shopM.getOrder(idA)).status, "cod_pending");
+    assert.match(to(OWNER).map((m) => m.text?.body).join("\n"), /waiting for the customer to confirm/);
+    reset();
+    await tap(C6, "codok:" + idA, "✅ Confirm order"); await sleep(600);
+    assert.equal((await shopM.getOrder(idA)).status, "cod_confirmed");
+    assert.match(to(C6)[0].text.body, /confirmed/);
+    assert.match(to(OWNER)[0].text.body, /confirmed by the customer/);
+    // tapping again doesn't change anything; another customer can't confirm it
+    reset(); await tap(C7, "codok:" + idA, "✅ Confirm order"); await sleep(600);
+    assert.equal(to(OWNER).length, 0);
+    ok("COD order waits for the customer's Confirm tap; owner told; others can't confirm it");
+
+    const idB = await codOrder(C7);
+    const t0 = Date.now();
+    reset();
+    await followups.runDue(t0 + 3.1 * 3600e3);
+    assert.equal(to(C7).length, 1);
+    assert.match(to(C7)[0].interactive.body.text, /Just checking/);
+    await followups.runDue(t0 + 5 * 3600e3);
+    assert.equal(to(C7).length, 1, "only one reminder");
+    await followups.runDue(t0 + 24.1 * 3600e3);
+    assert.equal((await shopM.getOrder(idB)).status, "cancelled");
+    assert.match(to(OWNER).at(-1).text.body, /never confirmed/);
+    ok("unconfirmed COD: one reminder with buttons, cancelled at the deadline (stock released)");
+    // stop C6/C7 from getting unrelated follow-ups later
+    for (const w of [C6, C7]) { const ss = await shopM.getSession(w); ss.no_followups = true; await shopM.saveSession(ss); }
+  }
+
   // 12. Unpaid bank-transfer order: reminders then auto-cancel
   reset();
   script = [
