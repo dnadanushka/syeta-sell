@@ -33,6 +33,14 @@ app.get("/s/:slug/products/:file", async (req, res, next) => {
   if (!img) return next();
   res.set("Content-Type", img.mime).set("Cache-Control", "public, max-age=86400").send(Buffer.from(img.data, "base64"));
 });
+// Public shop page (trust profile): who the shop is, how delivery and payment work, policies, links.
+app.get("/s/:slug", async (req, res) => {
+  const id = await platform.shopIdBySlug(req.params.slug);
+  if (!id) return res.status(404).send("Shop not found");
+  const t = await platform.loadTenant(id);
+  if (!t || t.status === "paused" || t.shop?.trust?.show_page === false) return res.status(404).send("Shop not found");
+  res.set("Cache-Control", "public, max-age=300").send(require("./lib/profile").render(t));
+});
 app.use("/s/:slug/products", express.static(path.join(__dirname, "public", "products"), { maxAge: "1d" }));
 
 const log = (...a) => console.log(new Date().toISOString(), tenant.tryCurrent()?.slug || "-", ...a);

@@ -620,6 +620,75 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   assert.match(await (await admin("/orders")).text(), /Colombo Bag Co/);
   ok("settings saved; shop details, delivery, payments and owner's rules go into the chatbot");
 
+  // 14b. Any product: options and variants, sub-categories, district and weight delivery fees, trust profile
+  {
+    const sm = require("../lib/shop");
+    let r = await form("/products/categories/new", { name: "Office Backpacks", parent: "backpacks", description: "For work" });
+    assert.equal(r.status, 302);
+    const sub = sm.catalog.categories.find((c) => c.name === "Office Backpacks");
+    assert.equal(sub.parent, "backpacks");
+    assert.equal(sm.catName(sub.id), "Backpacks › Office Backpacks");
+    const vfd = new URLSearchParams({ name: "Commuter Pack", price: "5000", category: sub.id, weight_kg: "1.5", description: "Daily pack", active: "1" });
+    [["Colour", "Black, Blue"], ["Size", "M, L"], ["", ""]].forEach(([n, v]) => { vfd.append("opt_name", n); vfd.append("opt_values", v); });
+    vfd.append("color_name", "Black / L"); vfd.append("color_stock", "4"); vfd.append("variant_price", "5500");
+    r = await admin("/products/new", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: vfd.toString() });
+    assert.equal(r.status, 302, await r.clone().text());
+    const cp = sm.catalog.products.find((p) => p.name === "Commuter Pack");
+    assert.deepEqual(Object.keys(cp.colors).sort(), ["Black / L", "Black / M", "Blue / L", "Blue / M"]);
+    assert.equal(cp.colors["Black / L"], 4);
+    assert.equal(cp.colors["Blue / M"], 0);
+    assert.equal(sm.variantPrice(cp, "Black / L"), 5500);
+    assert.equal(sm.variantPrice(cp, "Black / M"), 5000);
+    assert.match(await (await admin("/products/" + cp.id)).text(), /Make variants from options[\s\S]*Black \/ L/);
+    ok("products with options (colour × size): every variant made, stock and price per variant, sub-category");
+
+    const sess = await sm.getSession("94770000088");
+    let tr = await sm.runTool("add_to_cart", { product_id: cp.id, color: "l black", quantity: 1 }, { session: sess });
+    assert.match(tr.added, /Black \/ L/);
+    assert.equal(tr.cart.items[0].unit_price, 5500);
+    tr = await sm.runTool("add_to_cart", { product_id: cp.id, color: "Blue / M", quantity: 1 }, { session: sess });
+    assert.match(tr.error, /Only 0 left/);
+    const sp = await sm.systemPrompt(sess); assert.match(sp, /Commuter Pack \| Backpacks › Office Backpacks \| Rs\. 5,000\.00 \| colour \/ size: .*Black \/ L Rs\. 5,500/, sp.split("\n").find((l) => l.includes("Commuter")));
+    // the category menu shows the sub-category under its parent
+    reset();
+    await sm.sendCategoryList(CUSTOMER, "backpacks");
+    const rowsB = to(CUSTOMER)[0].interactive.action.sections[0].rows.map((x) => x.title);
+    assert.ok(rowsB.includes("Commuter Pack"), "parent category lists sub-category products too");
+    ok("bot matches 'l black' to the right variant, uses its price and stock; parent category includes sub-categories");
+
+    // delivery: district fee for Kandy + weight fee (1 kg included, Rs 100 per extra kg)
+    const dform = { section: "delivery", colombo_fee: "300", outstation_fee: "500", days_colombo: "1 day", days_outstation: "3 days", free_over: "0", colombo_cities: "colombo, nugegoda", pm_bank: "1", pm_cod: "1", cod_confirm: "1", cod_max: "0", bank: "B", branch: "Br", account_name: "AN", account_number: "123", payment_deadline_hours: "24", mode_district: "1", "dist:Kandy": "650", "dist:Jaffna": "900", per_kg: "100", included_kg: "1" };
+    await form("/settings", dform);
+    assert.equal(sm.shop.delivery.districts.Kandy, 650);
+    sess.customer = { name: "N", address: "1 Rd", city: "Peradeniya" };
+    let cs = sm.cartSummary(sess);
+    assert.equal(cs.delivery_fee, 650 + 100, "Peradeniya is in Kandy district; 1.5 kg -> 1 extra kg");
+    sess.customer.city = "Nugegoda";
+    assert.equal(sm.cartSummary(sess).delivery_fee, 300 + 100);
+    sess.customer = { ...sess.customer, city: "Some Village", district: "Jaffna" };
+    assert.equal(sm.cartSummary(sess).delivery_fee, 900 + 100);
+    sess.customer = { ...sess.customer, city: "Badulla", district: undefined };
+    assert.equal(sm.cartSummary(sess).delivery_fee, 500 + 100, "no district fee set -> outstation fee");
+    assert.match(await sm.systemPrompt(sess), /Kandy Rs\. 650[\s\S]*per kg above 1 kg/);
+    ok("delivery fee by district (city matched to its district) plus weight fee");
+
+    // trust profile: public page + the bot knows it
+    await form("/settings", { section: "policies", returns: "7-day exchange", warranty: "6 months", legal_name: "Lanka Bag House (Pvt) Ltd", br_number: "PV 12345", since: "2021", couriers: "Pronto", facebook: "facebook.com/lankabag", instagram: "javascript:alert(1)", about: "2,000+ happy customers", show_page: "1" });
+    const pg = await fetch(url + "/s/lanka-bag-house");
+    assert.equal(pg.status, 200);
+    const html = await pg.text();
+    assert.match(html, /Lanka Bag House \(Pvt\) Ltd[\s\S]*PV 12345[\s\S]*Kandy/);
+    assert.match(html, /href="https:\/\/facebook\.com\/lankabag"/);
+    assert.doesNotMatch(html, /javascript:/);
+    assert.match(await sm.systemPrompt(sess), /Trust: registered as Lanka Bag House[\s\S]*https:\/\/bot\.example\.com\/s\/lanka-bag-house/);
+    await form("/settings", { section: "policies", returns: "7-day exchange", warranty: "6 months" });
+    assert.equal((await fetch(url + "/s/lanka-bag-house")).status, 404, "page can be turned off");
+    assert.equal((await fetch(url + "/s/no-such-shop")).status, 404);
+    ok("trust profile: public shop page (safe links only, can be turned off) and the bot shares it");
+    await form("/settings", dform); // leave delivery as above for later checks
+    sess.cart = []; await sm.saveSession(sess);
+  }
+
   // 15. Product image served
   const img = await fetch(url + "/s/lanka-bag-house/products/LB-001.png");
   assert.equal(img.status, 200);
