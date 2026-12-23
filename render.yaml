@@ -1,0 +1,24 @@
+# Render Blueprint for Syeta Sell (free plan for demos; switch the plan to "starter" for real shops)
+services:
+  - type: web
+    name: syeta-sell
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false # paste the Neon connection string when Render asks
+      - key: MASTER_KEY
+        generateValue: true # encrypts shop keys; never change it once shops have saved keys
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+      - key: TRIAL_DAYS
+        value: "14"
+      - key: NODE_VERSION
+        value: "22"
