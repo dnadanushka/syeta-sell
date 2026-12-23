@@ -496,6 +496,14 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
     assert.equal((await admin(p)).status, 200, p);
   ok("dashboard: login screen, wrong password refused, all screens load");
 
+  // templates: create one from the dashboard and see every template in the account
+  let tpr = await form("/settings/templates/new", { name: "Order Packed", category: "UTILITY", language: "en", body: "Hi {{1}}, your order {{2}} is packed.", examples: "Nimal" });
+  assert.match(new URL(tpr.headers.get("location"), url).searchParams.get("err") || "", /2 example value/);
+  tpr = await form("/settings/templates/new", { name: "Order Packed", category: "UTILITY", language: "en", body: "Hi {{1}}, your order {{2}} is packed.", examples: "Nimal | ORD-1050" });
+  assert.match(new URL(tpr.headers.get("location"), url).searchParams.get("ok") || "", /order_packed sent to Meta/);
+  assert.match(await (await admin("/settings?tab=whatsapp")).text(), /All message templates[\s\S]*order_packed/);
+  ok("dashboard creates a message template and lists every template in the account");
+
   // home screen with sales numbers
   const homeHtml = await (await admin("/home")).text();
   assert.match(homeHtml, /Needs your attention/);
