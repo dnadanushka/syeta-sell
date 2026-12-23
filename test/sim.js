@@ -790,6 +790,29 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
     assert.equal(rowB2.plan, "starter"); assert.equal(rowB2.status, "active"); assert.equal(rowB2.settings.limits.ai_replies, usedB + 1);
     ok("super admin sees every shop, opens one, and sets plan, status and limits");
 
+    // super admin has its own area with no shop tabs
+    assert.equal(sl.headers.get("location"), "/admin/super", "super admin lands on All shops");
+    assert.doesNotMatch(allHtml, /🧾 Orders|👜 Products/, "no shop tabs in the admin area");
+    r = await asS("/orders");
+    assert.equal(r.status, 302); assert.equal(r.headers.get("location"), "/admin/super");
+    r = await formS("/switch", { shop: tA.id });
+    const ckS2 = r.headers.get("set-cookie").split(";")[0];
+    const inShop = await (await fetch(url + "/admin/home", { headers: { cookie: ckS2 } })).text();
+    assert.match(inShop, /as Syeta admin[\s\S]*Back to All shops/); assert.match(inShop, /🧾 Orders/);
+    r = await fetch(url + "/admin/switch", { method: "POST", redirect: "manual", headers: { cookie: ckS2, "content-type": "application/x-www-form-urlencoded" }, body: "shop=_" });
+    assert.equal(r.headers.get("location"), "/admin/super");
+    // shop owners can't use the admin-area cookie trick
+    r = await form2("/switch", { shop: "_" });
+    assert.notEqual(r.headers.get("location"), "/admin/super");
+    // delete a shop (needs the exact name)
+    const tmp = await platform.signUp({ email: "tmp@x.lk", password: "tmppass12", name: "T", shopName: "Temp Shop", whatsapp: "" });
+    r = await formS("/super/shops/" + tmp.shop.id + "/delete", { confirm: "temp" });
+    assert.ok(await platform.getShopRow(tmp.shop.id), "wrong name keeps the shop");
+    r = await formS("/super/shops/" + tmp.shop.id + "/delete", { confirm: "Temp Shop" });
+    assert.equal(await platform.getShopRow(tmp.shop.id), null);
+    assert.equal(await platform.getUserByEmail("tmp@x.lk"), null, "its only login is removed");
+    ok("super admin area is separate, opens shops with a banner, and deletes shops");
+
     // Starter: no Excel export, product limit, AI reply limit
     r = await asB("/orders.csv");
     assert.equal(r.status, 302);
