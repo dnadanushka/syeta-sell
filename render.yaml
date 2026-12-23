@@ -6,6 +6,7 @@ services:
     plan: free
     region: singapore
     branch: main
+    autoDeployTrigger: commit
     buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /health
