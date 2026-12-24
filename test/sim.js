@@ -877,6 +877,11 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
       assert.match(page, /Connect with Facebook/);
       assert.match(page, /config_id: "cfg9"/);
       assert.match(page, /appId: "1483"/);
+      assert.ok(page.indexOf("Gemini AI key and order alerts") < page.indexOf("Advanced: use your own Meta app"), "Gemini key is outside the advanced section");
+      assert.match(page, /You type your WhatsApp number inside that window/);
+      const setupPage = await (await asC("/setup")).text();
+      assert.match(setupPage, /Connect with Facebook/);
+      assert.match(setupPage, /<details class="card"><summary><b>Advanced: use your own Meta app instead/);
       const shopC = (await platform.shopsOfUser((await platform.getUserByEmail("dilini@galle.lk")).id))[0];
 
       // a bad code is reported, nothing saved
