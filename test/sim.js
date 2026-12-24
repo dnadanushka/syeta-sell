@@ -10,6 +10,7 @@ const sent = [];          // everything the bot sent to WhatsApp
 const geminiCalls = [];   // every request the bot sent to Gemini
 let script = [];
 let typingCount = 0;
+const metaCalls = [];       // calls to the fake Meta during one-click connect
 const tplStore = [];          // templates "created" in the fake WhatsApp account
 const expired = new Set();    // numbers whose 24h window is closed (fake 131047 errors)          // queued fake Gemini answers
 
@@ -29,6 +30,19 @@ const fake = http.createServer((req, res) => {
       if (req.method === "POST") { const b = JSON.parse(body); tplStore.push({ name: b.name, language: b.language, status: "APPROVED", category: b.category, text: b.components[0].text }); return json({ id: "t" + tplStore.length, status: "PENDING" }); }
       return json({ data: tplStore });
     }
+    // Embedded Signup (one-click connect) on the fake Meta
+    if (req.url.includes("/oauth/access_token")) {
+      const code = new URL(req.url, "http://x").searchParams.get("code");
+      metaCalls.push("exchange:" + code);
+      if (!/^GOOD/.test(code)) { res.statusCode = 400; return json({ error: { message: "Invalid verification code format." } }); }
+      return json({ access_token: "BT_" + code });
+    }
+    if (req.url.includes("/debug_token")) return json({ data: { granular_scopes: [{ scope: "whatsapp_business_management", target_ids: ["88001"] }] } });
+    if (req.url.includes("/88001/phone_numbers")) return json({ data: [{ id: "888", display_phone_number: "+94 71 000 0888", verified_name: "Galle Fashion", platform_type: "NOT_APPLICABLE" }] });
+    if (req.url.includes("/77001/phone_numbers")) return json({ data: [{ id: "777", display_phone_number: "+94 71 000 0777", verified_name: "Galle Fashion", is_on_biz_app: true, platform_type: "CLOUD_API" }] });
+    if (/\/(77001|88001)\/subscribed_apps/.test(req.url)) { metaCalls.push("subscribe:" + req.url.match(/(77001|88001)/)[1] + ":" + req.headers.authorization); return json({ success: true }); }
+    if (/\/(777|888)\/register/.test(req.url)) { const b = JSON.parse(body); metaCalls.push("register:" + req.url.match(/(777|888)/)[1] + ":" + /^\d{6}$/.test(b.pin)); return json({ success: true }); }
+    if (req.url.includes("/777/smb_app_data")) { metaCalls.push("sync:" + JSON.parse(body).sync_type); return json({ request_id: "rq1" }); }
     if (req.url.endsWith("/media")) { sent.push({ upload: body.length }); return json({ id: "MEDIA_UP" }); }
     if (req.url.endsWith("/messages")) {
       const b = JSON.parse(body);
@@ -850,6 +864,76 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
     ok("ended trial: the bot stops replying and the shop is told; super admin can turn it back on");
 
   }
+
+    // 17. One-click connect (Embedded Signup) and the WhatsApp Business app (Coexistence)
+    {
+      Object.assign(process.env, { META_APP_ID: "1483", META_APP_SECRET: "metasecret", META_CONFIG_ID: "cfg9" });
+      const su = await fetch(url + "/admin/signup", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ name: "Dilini", shop_name: "Galle Fashion", shop_type: "clothing", whatsapp: "0771234000", email: "dilini@galle.lk", password: "galle12345" }).toString() });
+      const ckC = su.headers.get("set-cookie").split(";")[0];
+      const asC = (p, opts = {}) => fetch(url + "/admin" + p, { redirect: "manual", ...opts, headers: { cookie: ckC, ...(opts.headers || {}) } });
+      const formC = (p, o) => asC(p, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(o).toString() });
+      const page = await (await asC("/settings?tab=whatsapp")).text();
+      assert.match(page, /Connect with Facebook/);
+      assert.match(page, /config_id: "cfg9"/);
+      assert.match(page, /appId: "1483"/);
+      const shopC = (await platform.shopsOfUser((await platform.getUserByEmail("dilini@galle.lk")).id))[0];
+
+      // a bad code is reported, nothing saved
+      let r = await formC("/settings/connect-whatsapp", { code: "expired", waba_id: "", phone_number_id: "" });
+      assert.match(new URL(r.headers.get("location"), url).searchParams.get("err") || "", /Couldn't connect WhatsApp: Invalid verification code/);
+      // a brand-new number: account found from the token, webhooks subscribed, number registered with a PIN
+      metaCalls.length = 0;
+      r = await formC("/settings/connect-whatsapp", { code: "GOOD1", waba_id: "", phone_number_id: "", is_on_biz_app: "", event: "FINISH" });
+      assert.match(new URL(r.headers.get("location"), url).searchParams.get("ok") || "", /WhatsApp connected: \+94 71 000 0888/);
+      assert.deepEqual(metaCalls, ["exchange:GOOD1", "subscribe:88001:Bearer BT_GOOD1", "register:888:true"]);
+      let tC = await platform.loadTenant(shopC.id, { fresh: true });
+      assert.equal(tC.keys.phoneId, "888"); assert.equal(tC.keys.wabaId, "88001"); assert.equal(tC.keys.waToken, "BT_GOOD1");
+      assert.ok(!JSON.stringify((await platform.getShopRow(shopC.id)).secrets).includes("BT_GOOD1"), "business token encrypted");
+      // the same shop moves to its WhatsApp Business app number: no register, contacts + history sync asked for
+      metaCalls.length = 0;
+      r = await formC("/settings/connect-whatsapp", { code: "GOOD2", waba_id: "77001", phone_number_id: "777", is_on_biz_app: "1", event: "FINISH" });
+      assert.match(new URL(r.headers.get("location"), url).searchParams.get("ok") || "", /Business app keeps working/);
+      assert.deepEqual(metaCalls, ["exchange:GOOD2", "subscribe:77001:Bearer BT_GOOD2", "sync:smb_app_state_sync", "sync:history"]);
+      tC = await platform.loadTenant(shopC.id, { fresh: true });
+      assert.equal(tC.keys.phoneId, "777"); assert.equal(tC.settings.coexistence, true);
+      assert.match(await (await asC("/settings?tab=whatsapp")).text(), /also in your WhatsApp Business app/);
+      // staff can't connect numbers
+      ok("one-click connect: code swapped for a token, account and number found, webhooks on, new numbers registered, Business app numbers synced");
+
+      // the shared webhook: signed by the Syeta app, routed by number
+      const signed = (obj) => { const raw = JSON.stringify(obj); return fetch(url + "/webhook", { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": "sha256=" + require("crypto").createHmac("sha256", "metasecret").update(raw).digest("hex") }, body: raw }); };
+      assert.equal((await fetch(url + "/webhook", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 401, "unsigned rejected");
+      const v = await fetch(url + "/webhook?hub.mode=subscribe&hub.verify_token=" + require("../lib/meta").verifyToken() + "&hub.challenge=abc");
+      assert.equal(await v.text(), "abc");
+      reset(); script = [{ text: "Hello from Galle Fashion" }];
+      r = await signed({ entry: [{ id: "77001", changes: [{ field: "messages", value: { metadata: { phone_number_id: "777" }, contacts: [{ wa_id: "94776660001", profile: { name: "Nadee" } }], messages: [{ from: "94776660001", id: "mC1", type: "text", text: { body: "hi" } }] } }] }] });
+      assert.equal(r.status, 200);
+      await sleep(1000);
+      assert.equal(to("94776660001").at(-1)?.text?.body, "Hello from Galle Fashion");
+      // old chats and contact names from the app
+      await signed({ entry: [{ id: "77001", changes: [{ field: "history", value: { messaging_product: "whatsapp", metadata: { phone_number_id: "777" }, history: [{ metadata: { phase: 0, chunk_order: 1, progress: 100 }, threads: [{ id: "94776660002", messages: [
+        { from: "94776660002", id: "h1", timestamp: "1700000000", type: "text", text: { body: "Do you have red sarees?" } },
+        { from: "94710000777", id: "h2", timestamp: "1700000100", type: "text", text: { body: "Yes, Rs. 8,500" } }] }] }] } }] }] });
+      await signed({ entry: [{ id: "77001", changes: [{ field: "smb_app_state_sync", value: { metadata: { phone_number_id: "777" }, state_sync: [{ type: "contact", action: "add", contact: { full_name: "Ishara Perera", phone_number: "94776660002" } }] } }] }] });
+      await sleep(400);
+      let sC = await tenant.run(tC, () => store.get("session:94776660002"));
+      assert.equal(sC.history.map((h) => h.role + ":" + h.parts[0].text).join("|"), "user:Do you have red sarees?|model:Yes, Rs. 8,500");
+      assert.equal(sC.contact_name, "Ishara Perera");
+      // the owner answers from the WhatsApp Business app -> the bot steps back for that chat
+      await signed({ entry: [{ id: "77001", changes: [{ field: "smb_message_echoes", value: { metadata: { phone_number_id: "777" }, message_echoes: [{ from: "94710000777", to: "94776660001", id: "e1", timestamp: "1700000200", type: "text", text: { body: "I'll send photos now" } }] } }] }] });
+      await sleep(300);
+      sC = await tenant.run(tC, () => store.get("session:94776660001"));
+      assert.equal(sC.paused, true);
+      assert.match(sC.history.at(-1).parts[0].text, /I'll send photos now/);
+      reset(); script = [{ text: "should stay quiet" }];
+      await signed({ entry: [{ id: "77001", changes: [{ field: "messages", value: { metadata: { phone_number_id: "777" }, contacts: [], messages: [{ from: "94776660001", id: "mC2", type: "text", text: { body: "ok thanks" } }] } }] }] });
+      await sleep(900);
+      assert.equal(to("94776660001").length, 0, "bot quiet while the owner is chatting from the app");
+      assert.equal(await tenant.run(tA, () => store.get("session:94776660001")), null, "nothing leaked to shop A");
+      ok("shared webhook: signed, routed by number; Business app history, contacts and owner replies handled (bot steps back)");
+      for (const k of ["META_APP_ID", "META_APP_SECRET", "META_CONFIG_ID"]) delete process.env[k];
+    }
 
     assert.throws(() => require("child_process").execFileSync(process.execPath, ["-e", "require('./lib/tenant').current()"], { cwd: path.join(__dirname, ".."), stdio: "pipe" }), /No shop in context/);
     ok("shop data can only be read inside a shop's context");

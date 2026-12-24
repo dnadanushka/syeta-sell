@@ -14,6 +14,7 @@ const templates = require("./lib/templates");
 const store = require("./lib/store");
 const tenant = require("./lib/tenant");
 const platform = require("./lib/platform");
+const meta = require("./lib/meta");
 const plans = require("./lib/plans");
 const { money } = require("./lib/invoice");
 
@@ -72,17 +73,33 @@ app.post("/wa/:shopId", async (req, res) => {
   tenant.run(t, () => dispatch(req.body));
 });
 
-// One shared webhook (for a single Meta app later, e.g. Embedded Signup): routed by phone number.
+// One shared webhook for Syeta Sell's own Meta app (one-click connect / Embedded Signup).
+// Every connected shop's messages arrive here; they're routed to the shop by phone number id.
+app.get("/webhook", (req, res) => {
+  if (req.query["hub.mode"] === "subscribe" && req.query["hub.verify_token"] === meta.verifyToken()) return res.status(200).send(req.query["hub.challenge"]);
+  res.sendStatus(403);
+});
 app.post("/webhook", async (req, res) => {
-  const phoneIds = new Set();
-  for (const e of req.body?.entry || []) for (const c of e.changes || []) if (c.value?.metadata?.phone_number_id) phoneIds.add(c.value.metadata.phone_number_id);
-  if (phoneIds.size !== 1) return res.sendStatus(phoneIds.size ? 400 : 200);
-  const id = await platform.shopIdByPhone([...phoneIds][0]);
-  const t = id && (await platform.loadTenant(id));
-  if (!t) return res.sendStatus(200);
-  if (!signatureOk(req, process.env.APP_SECRET || t.keys.appSecret)) return res.sendStatus(401);
-  res.sendStatus(200);
-  tenant.run(t, () => dispatch(req.body));
+  const secret = meta.appSecret();
+  if (secret && !signatureOk(req, secret)) return res.sendStatus(401);
+  // Split the delivery by number, so each shop only ever sees its own changes
+  const byPhone = new Map();
+  for (const e of req.body?.entry || []) for (const c of e.changes || []) {
+    const pid = c.value?.metadata?.phone_number_id;
+    if (!pid) { if (c.field && c.field !== "messages") log("meta webhook:", c.field, JSON.stringify(c.value || {}).slice(0, 300)); continue; }
+    if (!byPhone.has(pid)) byPhone.set(pid, []);
+    byPhone.get(pid).push(c);
+  }
+  const routed = [];
+  for (const [pid, changes] of byPhone) {
+    const id = await platform.shopIdByPhone(pid);
+    const t = id && (await platform.loadTenant(id));
+    if (!t) { log("webhook for unknown number", pid); continue; }
+    if (!secret && !signatureOk(req, t.keys.appSecret)) return res.sendStatus(401);
+    routed.push([t, { entry: [{ changes }] }]);
+  }
+  res.sendStatus(200); // ack immediately
+  for (const [t, body] of routed) tenant.run(t, () => dispatch(body));
 });
 
 function dispatch(body) {
@@ -92,6 +109,10 @@ function dispatch(body) {
   for (const entry of body?.entry || []) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
+      // WhatsApp Business app (Coexistence): the owner's replies from the app, old chats and contacts
+      if (change.field === "smb_message_echoes") { for (const m of value.message_echoes || []) if (!mem().seen.has(m.id)) { mem().seen.add(m.id); shop.ownerAppReply(m).catch((e) => console.error("echo error:", e)); } continue; }
+      if (change.field === "history") { shop.importHistory(value.history || []).catch((e) => console.error("history error:", e)); continue; }
+      if (change.field === "smb_app_state_sync") { shop.syncContacts(value.state_sync || []).catch((e) => console.error("contacts error:", e)); continue; }
       const names = Object.fromEntries((value.contacts || []).map((c) => [c.wa_id, c.profile?.name]));
       for (const msg of value.messages || []) {
         if (mem().seen.has(msg.id)) continue;

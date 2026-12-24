@@ -23,3 +23,10 @@ services:
         value: "14"
       - key: NODE_VERSION
         value: "22"
+      # One-click WhatsApp connect (Embedded Signup) through the Syeta Assist Meta app
+      - key: META_APP_ID
+        value: "1483211876859320"
+      - key: META_CONFIG_ID
+        sync: false # Facebook Login for Business > Configurations (WhatsApp Embedded Signup)
+      - key: META_APP_SECRET
+        sync: false # Syeta Assist > App settings > Basic > App secret
