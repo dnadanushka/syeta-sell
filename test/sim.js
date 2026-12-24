@@ -586,14 +586,14 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   const shopMod = require("../lib/shop");
   const lb = shopMod.findProduct("LB-001");
   const before = await shopMod.getStock(lb, "Black");
-  let r = await form("/orders/new", { wa_id: "0779998887", name: "Walk-in Nimali", address: "5 Lake Rd", city: "Kandy", item: "LB-001|Black", qty: "2", price: "", payment_method: "cod", status: "cod_confirmed", delivery_fee: "" });
+  let r = await form("/orders/new", { wa_id: "+94 77 999 8887", name: "Walk-in Nimali", address: "5 Lake Rd", city: "Kandy", item: "LB-001|Black", qty: "2", price: "", payment_method: "cod", status: "cod_confirmed", delivery_fee: "" });
   assert.equal(r.status, 302);
   const newId = r.headers.get("location").match(/ORD-\d+/)[0];
   const mo = await shopMod.getOrder(newId);
   assert.equal(mo.wa_id, "94779998887");
   assert.equal(mo.total, 6950 * 2 + 450);
   assert.equal(await shopMod.getStock(lb, "Black"), before - 2);
-  r = await form("/orders/new", { wa_id: "0779998887", name: "X", address: "Y", city: "Kandy", item: "LB-001|Black", qty: "999", payment_method: "cod" });
+  r = await form("/orders/new", { wa_id: "+94779998887", name: "X", address: "Y Road", city: "Kandy", item: "LB-001|Black", qty: "999", payment_method: "cod" });
   assert.equal(r.status, 400);
   assert.match(await r.text(), /Only \d+ left/);
   await form(`/orders/${newId}/status`, { status: "cancelled", note: "test" });
@@ -623,9 +623,14 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   ok("products: stock edit, add product with photo (served), hide product");
 
   // settings + custom chatbot rules reach the AI
-  await form("/settings", { section: "shop", name: "Colombo Bag Co", tagline: "Bags for everyone", business_type: "bag shop", phone: "011", hours: "9-5", address: "Colombo", low_stock: "2" });
+  // Phone numbers need the country code
+  let vr = await form("/settings", { section: "shop", name: "Colombo Bag Co", tagline: "", business_type: "bag shop", phone: "0112345678", hours: "9-5", address: "Colombo", low_stock: "2" });
+  assert.match(decodeURIComponent(vr.headers.get("location") || "").replace(/\+/g, " "), /country code/);
+  vr = await form("/settings", { section: "shop", name: "Colombo Bag Co", tagline: "", business_type: "bag shop", phone: "+94", hours: "9-5", address: "Colombo", low_stock: "abc" });
+  assert.match(decodeURIComponent(vr.headers.get("location") || ""), /err=/);
+  await form("/settings", { section: "shop", name: "Colombo Bag Co", tagline: "Bags for everyone", business_type: "bag shop", phone: "+94 11 234 5678", hours: "9-5", address: "Colombo", low_stock: "2" });
   await form("/settings", { section: "chatbot", persona: "Very polite", rules: "Never give discounts above 5%.", info: "Showroom in Nugegoda." });
-  await form("/settings", { section: "delivery", colombo_fee: "300", outstation_fee: "500", days_colombo: "1 day", days_outstation: "3 days", free_over: "0", colombo_cities: "colombo, nugegoda", pm_bank: "1", cod_max: "0", bank: "B", branch: "Br", account_name: "AN", account_number: "123", payment_deadline_hours: "24" });
+  await form("/settings", { section: "delivery", colombo_fee: "300", outstation_fee: "500", days_colombo: "1 day", days_outstation: "3 days", free_over: "0", colombo_cities: "colombo, nugegoda", pm_bank: "1", cod_max: "0", bank: "B", branch: "Br", account_name: "AN", account_number: "1234567890", payment_deadline_hours: "24" });
   assert.equal((await store.get("cfg:shop")).bot.rules, "Never give discounts above 5%.");
   reset();
   script = [{ text: "Sure!" }];
@@ -679,7 +684,7 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
     ok("bot matches 'l black' to the right variant, uses its price and stock; parent category includes sub-categories");
 
     // delivery: district fee for Kandy + weight fee (1 kg included, Rs 100 per extra kg)
-    const dform = { section: "delivery", colombo_fee: "300", outstation_fee: "500", days_colombo: "1 day", days_outstation: "3 days", free_over: "0", colombo_cities: "colombo, nugegoda", pm_bank: "1", pm_cod: "1", cod_confirm: "1", cod_max: "0", bank: "B", branch: "Br", account_name: "AN", account_number: "123", payment_deadline_hours: "24", mode_district: "1", "dist:Kandy": "650", "dist:Jaffna": "900", per_kg: "100", included_kg: "1" };
+    const dform = { section: "delivery", colombo_fee: "300", outstation_fee: "500", days_colombo: "1 day", days_outstation: "3 days", free_over: "0", colombo_cities: "colombo, nugegoda", pm_bank: "1", pm_cod: "1", cod_confirm: "1", cod_max: "0", bank: "B", branch: "Br", account_name: "AN", account_number: "1234567890", payment_deadline_hours: "24", mode_district: "1", "dist:Kandy": "650", "dist:Jaffna": "900", per_kg: "100", included_kg: "1" };
     await form("/settings", dform);
     assert.equal(sm.shop.delivery.districts.Kandy, 650);
     sess.customer = { name: "N", address: "1 Rd", city: "Peradeniya" };
@@ -695,7 +700,9 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
     ok("delivery fee by district (city matched to its district) plus weight fee");
 
     // trust profile: public page + the bot knows it
-    await form("/settings", { section: "policies", returns: "7-day exchange", warranty: "6 months", legal_name: "Lanka Bag House (Pvt) Ltd", br_number: "PV 12345", since: "2021", couriers: "Pronto", facebook: "facebook.com/lankabag", instagram: "javascript:alert(1)", about: "2,000+ happy customers", show_page: "1" });
+    const bad = await form("/settings", { section: "policies", returns: "7-day exchange", warranty: "6 months", legal_name: "Lanka Bag House (Pvt) Ltd", br_number: "PV 12345", since: "2021", couriers: "Pronto", facebook: "facebook.com/lankabag", instagram: "javascript:alert(1)", about: "2,000+ happy customers", show_page: "1" });
+    assert.match(bad.headers.get("location") || "", /err=Instagram/); // unsafe links are refused, not saved
+    await form("/settings", { section: "policies", returns: "7-day exchange", warranty: "6 months", legal_name: "Lanka Bag House (Pvt) Ltd", br_number: "PV 12345", since: "2021", couriers: "Pronto", facebook: "facebook.com/lankabag", instagram: "", about: "2,000+ happy customers", show_page: "1" });
     const pg = await fetch(url + "/s/lanka-bag-house");
     assert.equal(pg.status, 200);
     const html = await pg.text();
@@ -720,7 +727,7 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
   // 16. A second shop signs up by itself and never sees shop A's data
   {
     const su = await fetch(url + "/admin/signup", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ name: "Sachini", shop_name: "Kandy Shoe Store", shop_type: "shoes", whatsapp: "0771112223", email: "sachini@shoes.lk", password: "shoes12345" }).toString() });
+      body: new URLSearchParams({ name: "Sachini", shop_name: "Kandy Shoe Store", shop_type: "shoes", whatsapp: "+94 77 111 2223", email: "sachini@shoes.lk", password: "shoes12345" }).toString() });
     assert.equal(su.status, 302, await su.clone().text());
     assert.match(su.headers.get("location"), /\/admin\/setup/);
     const ckB = su.headers.get("set-cookie").split(";")[0];
@@ -868,11 +875,24 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
     // 17. One-click connect (Embedded Signup) and the WhatsApp Business app (Coexistence)
     {
       Object.assign(process.env, { META_APP_ID: "1483", META_APP_SECRET: "metasecret", META_CONFIG_ID: "cfg9" });
-      const su = await fetch(url + "/admin/signup", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" },
+      // Sign-up needs a WhatsApp number with country code
+      const noCc = await fetch(url + "/admin/signup", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ name: "Dilini", shop_name: "Galle Fashion", shop_type: "clothing", whatsapp: "0771234000", email: "dilini@galle.lk", password: "galle12345" }).toString() });
+      assert.equal(noCc.status, 400);
+      assert.match(await noCc.text(), /country code/);
+      const su = await fetch(url + "/admin/signup", { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ name: "Dilini", shop_name: "Galle Fashion", shop_type: "clothing", whatsapp: "+94771234000", email: "dilini@galle.lk", password: "galle12345" }).toString() });
       const ckC = su.headers.get("set-cookie").split(";")[0];
       const asC = (p, opts = {}) => fetch(url + "/admin" + p, { redirect: "manual", ...opts, headers: { cookie: ckC, ...(opts.headers || {}) } });
       const formC = (p, o) => asC(p, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(o).toString() });
+      // Delivery and payment isn't ticked until it's saved with complete bank details
+      const stepDone = async () => /<li class="done"><a href="\/admin\/settings\?tab=delivery"/.test(await (await asC("/setup")).text());
+      assert.equal(await stepDone(), false);
+      const dl = { section: "delivery", colombo_fee: "350", outstation_fee: "450", days_colombo: "1-2 days", days_outstation: "2-4 days", free_over: "0", colombo_cities: "colombo", pm_bank: "1", cod_max: "0", bank: "", branch: "", account_name: "", account_number: "", payment_deadline_hours: "24" };
+      assert.match((await formC("/settings", dl)).headers.get("location") || "", /err=Bank/);
+      assert.equal(await stepDone(), false);
+      await formC("/settings", { ...dl, bank: "BOC", account_name: "Galle Fashion", account_number: "0012345678" });
+      assert.equal(await stepDone(), true);
       const page = await (await asC("/settings?tab=whatsapp")).text();
       assert.match(page, /Connect with Facebook/);
       assert.match(page, /config_id: "cfg9"/);
