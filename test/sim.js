@@ -821,13 +821,13 @@ const CUSTOMER = "94770000001", OWNER = "94719507754";
 
     // super admin has its own area with no shop tabs
     assert.equal(sl.headers.get("location"), "/admin/super", "super admin lands on All shops");
-    assert.doesNotMatch(allHtml, /🧾 Orders|👜 Products/, "no shop tabs in the admin area");
+    assert.doesNotMatch(allHtml, /href="\/admin\/orders"|href="\/admin\/products"/, "no shop tabs in the admin area");
     r = await asS("/orders");
     assert.equal(r.status, 302); assert.equal(r.headers.get("location"), "/admin/super");
     r = await formS("/switch", { shop: tA.id });
     const ckS2 = r.headers.get("set-cookie").split(";")[0];
     const inShop = await (await fetch(url + "/admin/home", { headers: { cookie: ckS2 } })).text();
-    assert.match(inShop, /as Syeta admin[\s\S]*Back to All shops/); assert.match(inShop, /🧾 Orders/);
+    assert.match(inShop, /as Syeta admin[\s\S]*Back to All shops/); assert.match(inShop, /href="\/admin\/orders"/);
     r = await fetch(url + "/admin/switch", { method: "POST", redirect: "manual", headers: { cookie: ckS2, "content-type": "application/x-www-form-urlencoded" }, body: "shop=_" });
     assert.equal(r.headers.get("location"), "/admin/super");
     // shop owners can't use the admin-area cookie trick
